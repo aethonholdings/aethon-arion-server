@@ -121,7 +121,9 @@ import { Environment } from "src/app/root/types/root.types";
 export const environment = { debug: false, host: { protocol: "http", name: "", basePath: "arion" } } as Environment;
 TS
 done
-(cd "$ROOT/aethon-arion-analyst" && bash ci/link-siblings.sh core pipeline c1 && npx ng build --configuration production)
+# the Angular build cache does not notice changed sibling packages (same version, new code): clear it, or the
+# analyst is built against the previous pipeline and c1
+(cd "$ROOT/aethon-arion-analyst" && bash ci/link-siblings.sh core pipeline c1 && rm -rf .angular/cache && npx ng build --configuration production)
 rm -rf /var/www/arion && cp -r "$ROOT/aethon-arion-analyst/dist/arion/analyst" /var/www/arion
 status "analyst-built"
 
