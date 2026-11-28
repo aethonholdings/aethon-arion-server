@@ -42,7 +42,7 @@ TOKEN="$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-me
 INSTANCE_ID="$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)"
 
 cat > "$ROOT/aethon-arion-node/config/arion.config.node.json" <<JSON
-{ "id": "aws-fleet", "host": "unused", "basePath": "arion", "loopInterval": 2000, "verbose": false, "saveStateSpace": false }
+{ "id": "aws-fleet", "host": "unused", "basePath": "arion", "loopInterval": 2000, "verbose": false, "saveStateSpace": false, "maxConsecutiveFailures": 5, "maxRssMb": 1536 }
 JSON
 cat > "$ROOT/ecosystem.config.js" <<JS
 module.exports = { apps: [{
@@ -51,7 +51,8 @@ module.exports = { apps: [{
     instances: "max",
     exec_mode: "fork",
     env: { ARION_SERVER_URL: "$URL", ARION_NODE_KEY: "$KEY", ARION_NODE_INSTANCE: "$INSTANCE_ID" },
-    max_restarts: 50,
+    max_restarts: 10,
+    min_uptime: 60000,
     restart_delay: 10000
 }] };
 JS
@@ -61,6 +62,12 @@ chown -R arion:arion "$ROOT"
 sudo -u arion -H pm2 start "$ROOT/ecosystem.config.js"
 sudo -u arion -H pm2 save
 env PATH="$PATH" pm2 startup systemd -u arion --hp /home/arion
+
+# instance health (step 2.6): an instance whose node processes keep restarting is marked unhealthy and replaced
+mkdir -p /etc/arion
+printf 'ARION_REGION=%s\nINSTANCE_ID=%s\n' "$REGION" "$INSTANCE_ID" > /etc/arion/node-health.env
+install -m 755 "$(dirname "$0")/node-health.sh" /usr/local/bin/arion-node-health
+echo "*/5 * * * * root /usr/local/bin/arion-node-health >> /var/log/arion-node-health.log 2>&1" > /etc/cron.d/arion-node-health
 
 # mark the instance ready, so that the analyst's Monitor page shows it as running rather than building
 aws ec2 create-tags --region "$REGION" --resources "$INSTANCE_ID" --tags Key=arion:node-ready,Value=true ||

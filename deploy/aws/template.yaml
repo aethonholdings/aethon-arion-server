@@ -175,6 +175,10 @@ Resources:
                 Action: ec2:CreateTags
                 Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
                 Condition: { StringEquals: { "ec2:ResourceTag/Name": arion-node }, "ForAllValues:StringEquals": { "aws:TagKeys": ["arion:node-ready"] } }
+              # node-health.sh marks its own instance unhealthy when its processes keep restarting (step 2.6)
+              - Effect: Allow
+                Action: autoscaling:SetInstanceHealth
+                Resource: !Sub arn:aws:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/arion-nodes
               - Effect: Allow
                 Action: kms:Decrypt
                 Resource: "*"

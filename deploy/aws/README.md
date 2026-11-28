@@ -46,6 +46,15 @@ Files: `template.yaml` (CloudFormation), `main-setup.sh` (main instance), `node-
 3. Set the fleet back to 0 when the work is done (Monitor page: Stop all). Spot instances can be reclaimed at any
    time; their unfinished runs are handed out again.
 
+## Node robustness
+
+| Event | Behaviour |
+|---|---|
+| Spot interruption notice (2 minutes' warning) | Each process stops taking work, cancels its run, releases it to the server (handed out again at once) and stays idle until the instance stops |
+| Server unreachable when a result is ready | The result is kept in `~arion/.arion/results` and posted before new work is taken |
+| 5 consecutive failed runs, or a process above 1536 MB resident memory | The process exits with code 1 and pm2 restarts it |
+| More than 3 restarts per process in 30 minutes, or half the processes down | `node-health.sh` (cron, every 5 minutes) marks the instance unhealthy and the Auto Scaling group replaces it; log in `/var/log/arion-node-health.log` |
+
 ## Update to the latest code
 
 On the main instance (EC2 Instance Connect or Session Manager):
