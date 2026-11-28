@@ -70,8 +70,11 @@ describe("Dispatch and result integrity (e2e)", () => {
         expect(a.runIndex).not.toBe(b.runIndex);
         expect(a.runId).not.toBe(b.runId);
         const [ra, rb, ra2] = await Promise.all([simulate(a), simulate(b), simulate(a)]);
-        expect(ra.reporting).not.toEqual(rb.reporting);
+        // distinct streams: compared on the final priority tensor (continuous), since the reporting totals are small
+        // integers that two different runs of a short simulation can share by chance
+        expect(ra.priorityTensor).not.toEqual(rb.priorityTensor);
         expect(ra.reporting).toEqual(ra2.reporting);
+        expect(ra.priorityTensor).toEqual(ra2.priorityTensor);
     });
 
     it("counts concurrent result posts for the same simConfig exactly", async () => {
