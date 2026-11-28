@@ -94,7 +94,9 @@ export default () =>
             convergenceMargin: 0.01,
             orgConfigConvergenceMargin: 0.05,
             convergenceAbsoluteError: 0,
-            minOrgConfigs: 10,
+            // 30 organisations per design point: a 10% share of fragile organisations is caught 96% of the time
+            // (10 caught it 65% of the time); see docs/backlog.md, 2026-11-28 fragility check
+            minOrgConfigs: 30,
             maxOrgConfigs: 200,
             minSimRuns: 10,
             maxSimRuns: 1000,

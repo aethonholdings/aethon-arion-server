@@ -15,6 +15,7 @@ None.
 | An update command for arion-main | `deploy/aws/update.sh` |
 | `deploy/aws` README | `deploy/aws/README.md` |
 | Scale the node fleet from the analyst's Monitor page | `GET/PUT /arion/fleet`; Monitor page, Node fleet |
+| Production `minOrgConfigs` raised from 10 to 30 (coverage of organisational variety, not precision; about 3x the runs per step). See "Notes on fragile organisations" | `deploy/aws/main-setup.sh`, deployed 2026-11-28 |
 | SimConfig page: Org config tab (the associated org config's configuration, link to its page) and a Control experiment button for that org config | analyst, `sim-config/:id` |
 
 ## Planned: node features
@@ -204,3 +205,28 @@ deviation 45, standard error 14 (0.012% of the mean) against a margin of 1% of t
 roughly 90 times over at the first check, so "converged" says the mean is precise relative to its size, not that the
 distribution is resolved: 10 to 15 runs give a ragged histogram. Item 8 should also cover the histogram view (show the
 mean with its confidence interval, and the run count, rather than implying a resolved distribution from 10 runs).
+
+### Notes on fragile organisations (2026-11-28)
+
+Check of all production SimSets (6,448 sim configs, 100,909 runs in sim configs below the run cap):
+
+| Finding | Detail |
+|---|---|
+| Fragile (bimodal) organisations | Only SimSet 5, step 0: replicates 4 and 11 (12 sim configs at the 1,000-run cap), plus sim configs 1723 and 1730 whose late results include collapses (1,760 and 5,764) not counted in their statistics |
+| Dependence on the gains | The same replicates are stable from step 1 (gains moved): fragility belongs to a region of gain space (judgment 9.0e-5, incentive 2.0e-5), not to the organisations alone |
+| Larger organisations | SimSets 6 and 7 (13 and 40 agents): none in 230 design points |
+| Everything else | Run-to-run spread at most 1.15% of the mean (typically 0.04%) |
+
+Why 10 organisations per design point was raised to 30: replicate k is seeded by its index, so a SimSet sees the same
+organisations at every design point and step. With 10, a 10% fragile share is missed 35% of the time and an unseen
+share of up to 26% cannot be ruled out (95%); with 30, missed 4% of the time, bound 9.5%. Precision was already
+ample (design point standard error about 1, paired differences ±0.04 to 0.2 late in SimSet 5).
+
+Not addressed by the change (parked item 8 and its notes):
+
+- Late results are stored but excluded from a sim config's statistics, so collapses arriving after convergence are
+  invisible (sim configs 1723, 1730).
+- The 5% org config margin is met at the minimum, so organisations beyond it are added only once fragility shows.
+- The set of organisations is fixed for the whole optimisation (larger now, still fixed).
+- The analyst flags fragility only through the run cap; a bimodal sim config that converged is not flagged.
+
