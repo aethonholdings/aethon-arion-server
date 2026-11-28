@@ -47,7 +47,7 @@ or outdated process within 30 s.
 | 2.1 Backoff with jitter (**done**) | After an error or timeout, wait min(60 s, 2 s x 2^k) x U(0.5, 1.5) before the next request; reset on success | node | Delay sequence; reset; the loop never stops | S |
 | 2.2 Run leases (**done**) | `run.leaseExpiresAt` set at dispatch (from the measured run time, at least 10 min) and renewed by heartbeats for the run in progress. `next()` reissues expired runs (same run index, so the same random streams) before creating new ones, so unanswered dispatches no longer pile up; late results are still accepted (idempotent by run id) | server, db (migration) | e2e: expired run reissued with the same seeds; renewed lease kept; dispatched-without-result count stays bounded under client timeouts | M |
 | 2.3 Cancellation (**done**) | The heartbeat reply lists runs to stop (sim config converged or failed, SimSet deleted); the node stops the worker and takes the next job | server, node | e2e: converged sim config cancels in-flight runs; node unit: cancel path | S |
-| 2.4 Spot drain (**done**) | On EC2 the node polls the instance metadata for the 2-minute interruption notice; on notice it stops taking work, cancels its run, releases the lease (`POST /arion/run/:id/release`) and exits. Also fixed: a model warning on every tick (priority tensor saturation) flooded the main thread from the worker and starved heartbeats; the worker now forwards each distinct warning once per run with a repeat count | node, server | Unit with a stub metadata service; e2e: released run is dispatched again at once | S |
+| 2.4 Spot drain (**done**) | On EC2 the node polls the instance metadata for the 2-minute interruption notice; on notice it stops taking work, cancels its run, releases the lease (`POST /arion/run/:id/release`) and stays idle until the instance stops (exiting would make pm2 start a process that takes a job it cannot finish). Also fixed: a model warning on every tick (priority tensor saturation) flooded the main thread from the worker and starved heartbeats; the worker now forwards each distinct warning once per run with a repeat count | node, server | Unit with a stub metadata service; e2e: released run is dispatched again at once | S |
 | 2.5 Local result buffer (**done**) | A result that cannot be posted is written to disk and posted before new work is taken | node | Unit: buffered across a restart, posted once, removed after success | S |
 | 2.6 Self-check (**done**) | A process exits after N consecutive failures or memory above a limit; pm2 restarts it; repeated restarts mark the instance unhealthy so the Auto Scaling group replaces it | node, deploy (permission) | Unit: thresholds | S |
 
@@ -80,6 +80,80 @@ every 25 s.
 Phase 1 first (1.1 is the foundation), then phase 2, then 3.2 on its own (small, cost guard), then the rest of
 phase 3 and phase 4. The plan absorbs two formerly parked items: the prebuilt node image (4.3) and scaling on
 outstanding work (3.2, 3.3).
+
+## Planned: SimSet views
+
+Two analyst features found on SimSet 5 (gradient ascent, 27 steps, 2026-11-28). They share step V0 (data shaping)
+and can ship together with `deploy/aws/update.sh`.
+
+How the data is shaped (SimSet 5):
+
+| Level | What it is | SimSet 5 |
+|---|---|---|
+| Step (optimiser state) | One gradient ascent iteration | 27 |
+| Design point (convergence test) | One set of configurator parameters: the centre `x` or a perturbed point for one parameter | 6 to 7 per step |
+| Replicate (org config) | One organisation generated from a design point's parameters | 10 to 23 per design point |
+| Sim config | The runs of one replicate | 10 runs each; 7 replicates in step 0 ran to the 1,000-run cap |
+
+### Feature A: Org configs tab, percentiles
+
+Findings (`org-config-table.component.ts`, `computePercentiles`):
+
+| # | Problem | Effect on SimSet 5 |
+|---|---|---|
+| A-i | Ranks replicates, not design points: every org config in the step is one entry, so the 6 to 7 designs the optimiser compares are mixed with their own structural noise | 60 to 138 rows per step, each with its own percentile |
+| A-ii | Ties take the top rank (`<=`): replicates with identical averages (common random numbers across design points) all get the highest percentile of the tie | Step 26: 10 rows at 100%, 9 at 50%, 9 at 30% |
+| A-iii | Scale is per step and ignores magnitude: each step spans 1% to 100% whatever the spread | Step 26 spread 38,355.6 to 38,365.2 (0.025%) is shown as 2% to 100% |
+| A-iv | Non-converged replicates are ranked like the rest and dominate the histogram | Step 0: 7 replicates at the run cap with averages 1,090 to 31,388 against about 38,200 |
+| A-v | The hash shown is a 32-bit hash of the whole generated org config, so replicates of one design point look unrelated; the design point's own hash (`configuratorParams.hash`) is not shown | Design points cannot be recognised in the table |
+| A-vi | `sim-set-org-config-container` maps `avgPerformance \|\| null`, turning a 0 average into "no data" (the view container uses `??`) | Latent |
+
+Plan:
+
+| Step | Change | Packages | Tests | Size |
+|---|---|---|---|---|
+| V0 Shared shaping | One function builds Step, Design point, Replicate from `getSimSet$` (removes the two copies in the sim-set containers; uses `??`). A design point carries its role from `optimiserData.dataPoints` (`x`, or the perturbed parameter id and direction), mean, standard error, replicate count, run count, converged | analyst | Unit on a recorded SimSet 5 payload: counts per level, roles, 0 kept | S |
+| A1 Group by design point | Rows per step are design points (role, design hash, mean, standard error, replicates, runs, state); replicates fold out under each design point | analyst | Unit; e2e fixture with a gradient step | M |
+| A2 Replace the percentile | Main column: difference from the step's centre `x`, absolute and %, with its standard error and a marker when above 2 standard errors (what the optimiser acts on). Optional percentile of a design point among all design points of the SimSet, mid-rank for ties ((rank - 0.5) / n), shown only for n of at least 5 | analyst | Unit: ties, single entry, nulls, zero, negative values | S |
+| A3 Replicate view | Inside a design point: each replicate's mean, standard error, runs; a replicate at the run cap is flagged "not converged" and left out of the design point's percentile and histogram (counted separately) | analyst | Unit: cap detection from `convergenceTest` limits | S |
+| A4 Histogram | Plots design point means of the selected step (default: latest), with non-converged replicates listed beside it, not plotted | analyst | Unit: bins exclude flagged values | S |
+
+Done when: a step reads as its 6 to 7 design points, the centre is marked, each other point shows how far it is from
+the centre and whether that difference is above noise, and ties and non-converged replicates no longer distort ranks.
+
+### Feature B: Summary tab, readable presentation
+
+Today: a Parameter/Value table with ids, class names (`C1GradientAscentOptimiser`), `currentOptimiserStateId` and the
+optimiser parameters as raw JSON (13 parameter-space entries on one line). Nothing says what was found.
+
+Proposed layout, top to bottom:
+
+| Section | Content (SimSet 5 values as the example) |
+|---|---|
+| Header | Description; state badge (Completed); model C1, gradient ascent, base configurator; started, finished, elapsed; steps run (27 of at most 1,000) |
+| Outcome | Best performance and the step it was reached; change from step 0's centre (absolute and %); why it stopped (tolerance 0.1% met, iteration limit, or parameters at bounds); a small line chart of the centre's performance by step |
+| Parameters found | Table of the optimised parameters: name, start value, final value, change, range, at bound marker. Example: incentive gain 1.98e-5 to 1.00e-4 (at the upper bound) |
+| Fixed settings | Two-column list in plain words: spans 3, layers 2, graph top-down, action state probability 0.85, influence init purposeful, judgment init random, incentive init purposeful, board control step off, unit price 1, unit payroll 1 |
+| Optimiser settings | Learning rate 0.001; tolerance 0.1%; maximum step 5% of range; at most 1,000 iterations; start random; derivative step per parameter |
+| Simulation settings | 100 days per run; seed 1136049323; random streams random |
+| Technical | Ids and class names (SimSet id, current state link, optimiser class), folded by default |
+
+Plan:
+
+| Step | Change | Packages | Tests | Size |
+|---|---|---|---|---|
+| B1 Parameter labels | Human-readable names, units and number formats for C1 parameter ids (`gains.incentive`: "Incentive gain", scientific to 3 significant figures; `spans`: "Span of control"), exported by c1 beside the parameter space so the analyst does not hard-code them; unknown ids fall back to the id | c1, analyst | Unit: every C1 parameter-space id has a label | S |
+| B2 Outcome block | From V0: step 0 and latest centre performance, best step, change, stop reason (from the last state: converged, iteration limit, all optimised parameters at bounds), performance-by-step line chart | analyst | Unit: stop reasons on fixtures; e2e smoke on the Summary tab | M |
+| B3 Parameters found | Start and final values of each optimised parameter from the first and last state's `x`, with range and at-bound marker | analyst | Unit: bound detection, formatting | S |
+| B4 Settings sections | Fixed, optimiser and simulation settings rendered from `optimiserParams` and `simConfigParams` with B1 labels; raw JSON and ids in a folded Technical section | analyst | Unit: every parameter-space entry appears once, in fixed or optimised | S |
+| B5 Control experiments | The same layout for control experiment SimSets: outcome is the paired difference (test minus control) with its standard error, from the existing result component | analyst | e2e smoke on an experiment fixture | S |
+
+Done when: someone who did not set up the SimSet can tell from the Summary tab what was optimised, what was found,
+how much it improved, and why it stopped, without reading JSON.
+
+### Order
+
+V0 first, then A1 to A4 (the percentile problem misleads today), then B1 to B5.
 
 ## Parked
 
