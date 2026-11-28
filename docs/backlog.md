@@ -15,6 +15,7 @@ None.
 | An update command for arion-main | `deploy/aws/update.sh` |
 | `deploy/aws` README | `deploy/aws/README.md` |
 | Scale the node fleet from the analyst's Monitor page | `GET/PUT /arion/fleet`; Monitor page, Node fleet |
+| SimConfig page: Org config tab (the associated org config's configuration, link to its page) and a Control experiment button for that org config | analyst, `sim-config/:id` |
 
 ## Planned: node features
 
@@ -191,3 +192,9 @@ comparison as clearly better, clearly not worth it (below a minimum meaningful i
 server for more paired replicates for undecided comparisons only (new `requiredOrgConfigs` on `convergence_test`), until
 decided or `maxOrgConfigs`. Related: `gains.influence` `derivativeStepSize` 3e-6 produces identical outcomes under common
 random numbers (gradient exactly 0); a larger step would give it a signal.
+
+Evidence from SimConfig 4310 (SimSet 5, step 3): converged at the minimum 10 runs; mean 124,271, run-to-run standard
+deviation 45, standard error 14 (0.012% of the mean) against a margin of 1% of the mean (about 1,243). The rule is met
+roughly 90 times over at the first check, so "converged" says the mean is precise relative to its size, not that the
+distribution is resolved: 10 to 15 runs give a ragged histogram. Item 8 should also cover the histogram view (show the
+mean with its confidence interval, and the run count, rather than implying a resolved distribution from 10 runs).
