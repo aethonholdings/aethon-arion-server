@@ -57,7 +57,37 @@ export class NodeService {
             this._lastPrune = now.getTime();
             await this.prune(now);
         }
-        return { commands: [], expectedVersion: this._expectedVersion };
+        const commands: any[] = [];
+        const cancel = heartbeat.run?.runId !== undefined && heartbeat.run?.runId !== null ? await this._cancelReason(heartbeat.run.runId, heartbeat.nodeId) : null;
+        if (cancel) commands.push({ type: "cancel", runId: heartbeat.run!.runId, reason: cancel });
+        return { commands, expectedVersion: this._expectedVersion };
+    }
+
+    /**
+     * Why the process should stop its run, or null to carry on: the run no longer exists, it has a result, it was
+     * handed to another process after its lease expired, its simConfig has converged or failed, or no running SimSet
+     * needs it any more (deleted, completed or failed).
+     */
+    private async _cancelReason(runId: number, nodeId: string): Promise<string | null> {
+        const [row] = await this.dataSource.query(
+            `SELECT r.nodeId, r.resultId, sc.converged, sc.state FROM run r JOIN sim_config sc ON sc.id = r.simConfigId WHERE r.id = ?`,
+            [runId]
+        );
+        if (!row) return "the run no longer exists";
+        if (row.resultId !== null && row.resultId !== undefined) return "the run already has a result";
+        if (row.nodeId !== nodeId) return "the run was handed to another process after its lease expired";
+        if (Number(row.converged) === 1) return "its simulation configuration has converged";
+        if (row.state === "failed") return "its simulation configuration has failed";
+        // the same rule as job dispatch: some active optimiser state of an active SimSet must still need the run
+        const [needed] = await this.dataSource.query(
+            `SELECT 1 AS yes FROM run r JOIN sim_config sc ON sc.id = r.simConfigId
+             JOIN optimiser_state_convergence_tests_convergence_test link ON link.convergenceTestId = sc.convergenceTestId
+             JOIN optimiser_state os ON os.id = link.optimiserStateId JOIN sim_set s ON s.id = os.simSetId
+             WHERE r.id = ? AND os.status NOT IN ('completed', 'failed') AND s.state NOT IN ('completed', 'failed') LIMIT 1`,
+            [runId]
+        );
+        if (!needed) return "no running SimSet needs it (deleted, completed or failed)";
+        return null;
     }
 
     /** Removes processes not heard from for a day. */

@@ -395,4 +395,29 @@ describe("Dispatch and result integrity (e2e)", () => {
         lease = new Date((await dataSource.getRepository(Run).findOneByOrFail({ id: job.runId })).leaseExpiresAt as any).getTime();
         expect(lease - Date.now()).toBeGreaterThan(590000);
     });
+
+    it("tells a process to stop a run that is no longer needed", async () => {
+        await dataSource.query("DELETE FROM sim_set");
+        await simSetService.create({ modelName: "C1", description: "cancel", simConfigParams: { days: 9, randomStreamType: "random" }, optimiserParams: optimiserParams() } as any);
+        const nodes = moduleRef.get(NodeService);
+        const beat = (nodeId: string, runId: number) =>
+            nodes.heartbeat({ nodeId, state: "simulating", completedRuns: 0, failedRuns: 0, run: { runId, clockTick: 1, totalClockTicks: 10, startedAt: new Date().toISOString() } } as any, nodeId.split(":")[0]);
+        const job = await simConfigService.next("cancel-a:i-1:0");
+        expect((await beat("cancel-a:i-1:0", job.runId)).commands).toEqual([]); // still needed
+        // handed to another process after its lease expired
+        expect((await beat("cancel-b:i-2:0", job.runId)).commands).toEqual([{ type: "cancel", runId: job.runId, reason: expect.stringMatching(/another process/) }]);
+        // its simConfig converged meanwhile
+        await dataSource.getRepository(SimConfig).update(job.id, { converged: true });
+        expect((await beat("cancel-a:i-1:0", job.runId)).commands[0].reason).toMatch(/converged/);
+        await dataSource.getRepository(SimConfig).update(job.id, { converged: false, state: States.FAILED });
+        expect((await beat("cancel-a:i-1:0", job.runId)).commands[0].reason).toMatch(/failed/);
+        await dataSource.getRepository(SimConfig).update(job.id, { state: States.RUNNING });
+        expect((await beat("cancel-a:i-1:0", job.runId)).commands).toEqual([]);
+        // its SimSet was deleted (the sim configs and runs stay, other SimSets may share them)
+        await dataSource.query("DELETE FROM sim_set");
+        expect((await beat("cancel-a:i-1:0", job.runId)).commands[0].reason).toMatch(/no running SimSet/);
+        // the run itself is gone
+        await dataSource.query("DELETE FROM run WHERE id = ?", [job.runId]);
+        expect((await beat("cancel-a:i-1:0", job.runId)).commands[0].reason).toMatch(/no longer exists/);
+    });
 });

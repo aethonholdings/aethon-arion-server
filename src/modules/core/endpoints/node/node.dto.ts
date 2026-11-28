@@ -37,7 +37,7 @@ export class HeartbeatDTO {
 }
 
 export class HeartbeatReplyDTO {
-    @ApiProperty({ description: "Commands for the process (none yet; see node plan step 3.1)", isArray: true })
+    @ApiProperty({ description: "Commands for the process, e.g. { type: \"cancel\", runId, reason } to stop a run no longer needed", isArray: true })
     commands: any[];
     @ApiPropertyOptional({ description: "The node code commit deployed with the server; a process running another is outdated" })
     expectedVersion: string | null;
