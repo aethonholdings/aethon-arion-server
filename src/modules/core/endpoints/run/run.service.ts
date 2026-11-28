@@ -26,6 +26,22 @@ export class RunService {
      *
      * Idempotent: reporting a run that already failed or already has a result changes nothing.
      */
+    /**
+     * Ends the lease of a run the given process holds and has not finished, so that the next job request hands it out
+     * again. Returns whether it was released.
+     */
+    async release(runId: number, nodeId: string): Promise<{ runId: number; released: boolean }> {
+        const result = await this.dataSource
+            .createQueryBuilder()
+            .update(Run)
+            .set({ leaseExpiresAt: () => "NOW() - INTERVAL 1 SECOND" })
+            .where("id = :id AND nodeId = :nodeId AND resultId IS NULL AND failedAt IS NULL", { id: runId, nodeId })
+            .execute();
+        const released = (result.affected ?? 0) > 0;
+        if (released) this._logger.log(`Run ${runId} released by ${nodeId}`);
+        return { runId, released };
+    }
+
     async fail(runId: number, error: string): Promise<{ runId: number; failedRuns: number; simConfigFailed: boolean }> {
         return withTransactionRetry(this.dataSource, async (tEntityManager: EntityManager) => {
             const run: Run | null = await tEntityManager.getRepository(Run).findOne({ where: { id: runId } });

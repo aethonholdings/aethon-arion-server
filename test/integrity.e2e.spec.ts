@@ -420,4 +420,17 @@ describe("Dispatch and result integrity (e2e)", () => {
         await dataSource.query("DELETE FROM run WHERE id = ?", [job.runId]);
         expect((await beat("cancel-a:i-1:0", job.runId)).commands[0].reason).toMatch(/no longer exists/);
     });
+
+    it("hands out a released run again at once, and releases only the holder's unfinished run", async () => {
+        await dataSource.query("DELETE FROM sim_set");
+        await simSetService.create({ modelName: "C1", description: "release", simConfigParams: { days: 10, randomStreamType: "random" }, optimiserParams: optimiserParams() } as any);
+        const runs = moduleRef.get(RunService);
+        const job = await simConfigService.next("spot-a:i-1:0");
+        expect(await runs.release(job.runId, "spot-b:i-2:0")).toEqual({ runId: job.runId, released: false }); // not its run
+        expect(await runs.release(job.runId, "spot-a:i-1:0")).toEqual({ runId: job.runId, released: true });
+        const again = await simConfigService.next("spot-c:i-3:0");
+        expect([again.runId, again.runIndex]).toEqual([job.runId, job.runIndex]);
+        await resultService.create(await simulate(again));
+        expect((await runs.release(job.runId, "spot-c:i-3:0")).released).toBe(false); // finished
+    });
 });
