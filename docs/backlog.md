@@ -113,11 +113,11 @@ Plan:
 
 | Step | Change | Packages | Tests | Size |
 |---|---|---|---|---|
-| V0 Shared shaping | One function builds Step, Design point, Replicate from `getSimSet$` (removes the two copies in the sim-set containers; uses `??`). A design point carries its role from `optimiserData.dataPoints` (`x`, or the perturbed parameter id and direction), mean, standard error, replicate count, run count, converged | analyst | Unit on a recorded SimSet 5 payload: counts per level, roles, 0 kept | S |
-| A1 Group by design point | Rows per step are design points (role, design hash, mean, standard error, replicates, runs, state); replicates fold out under each design point | analyst | Unit; e2e fixture with a gradient step | M |
-| A2 Replace the percentile | Main column: difference from the step's centre `x`, absolute and %, with its standard error and a marker when above 2 standard errors (what the optimiser acts on). Optional percentile of a design point among all design points of the SimSet, mid-rank for ties ((rank - 0.5) / n), shown only for n of at least 5 | analyst | Unit: ties, single entry, nulls, zero, negative values | S |
-| A3 Replicate view | Inside a design point: each replicate's mean, standard error, runs; a replicate at the run cap is flagged "not converged" and left out of the design point's percentile and histogram (counted separately) | analyst | Unit: cap detection from `convergenceTest` limits | S |
-| A4 Histogram | Plots design point means of the selected step (default: latest), with non-converged replicates listed beside it, not plotted | analyst | Unit: bins exclude flagged values | S |
+| V0 Shared shaping (**done**, not deployed) | One function builds Step, Design point, Replicate from `getSimSet$` (removes the two copies in the sim-set containers; uses `??`). A design point carries its role from `optimiserData.dataPoints` (`x`, or the perturbed parameter id and direction), mean, standard error, replicate count, run count, converged | analyst | Unit on a recorded SimSet 5 payload: counts per level, roles, 0 kept | S |
+| A1 Group by design point (**done**, not deployed) | Rows per step are design points (role, design hash, mean, standard error, replicates, runs, state); replicates fold out under each design point | analyst | Unit; e2e fixture with a gradient step | M |
+| A2 Replace the percentile (**done**, not deployed) | Main column: difference from the step's centre `x`, absolute and %, with its standard error and a marker when above 2 standard errors (what the optimiser acts on). Optional percentile of a design point among all design points of the SimSet, mid-rank for ties ((rank - 0.5) / n), shown only for n of at least 5 | analyst | Unit: ties, single entry, nulls, zero, negative values | S |
+| A3 Replicate view (**done**, not deployed) | Inside a design point: each replicate's mean, standard error, runs; a replicate at the run cap is flagged "not converged" and left out of the design point's percentile and histogram (counted separately) | analyst | Unit: cap detection from `convergenceTest` limits | S |
+| A4 Histogram (**done**, not deployed) | Plots design point means of the selected step (default: latest), with non-converged replicates listed beside it, not plotted | analyst | Unit: bins exclude flagged values | S |
 
 Done when: a step reads as its 6 to 7 design points, the centre is marked, each other point shows how far it is from
 the centre and whether that difference is above noise, and ties and non-converged replicates no longer distort ranks.
@@ -155,12 +155,12 @@ Plan:
 
 | Step | Change | Packages | Tests | Size |
 |---|---|---|---|---|
-| B0 Summary host and registry | Summary tab becomes a host resolving `(modelName, optimiserName)` to a summary component, with the generic fallback; shared building blocks extracted | analyst, pipeline (metadata interface) | Unit: resolution and fallback for an unknown model | S |
-| B1 Parameter labels | Human-readable names, units and number formats for C1 parameter ids (`gains.incentive`: "Incentive gain", scientific to 3 significant figures; `spans`: "Span of control"), exported by c1 beside the parameter space through the B0 metadata interface (each model package supplies its own) so the analyst does not hard-code them; unknown ids fall back to the id | c1, analyst | Unit: every C1 parameter-space id has a label | S |
-| B2 Outcome block | From V0: step 0 and latest centre performance, best step, change, stop reason (from the last state: converged, iteration limit, all optimised parameters at bounds), performance-by-step line chart | analyst | Unit: stop reasons on fixtures; e2e smoke on the Summary tab | M |
-| B3 Parameters found | Start and final values of each optimised parameter from the first and last state's `x`, with range and at-bound marker | analyst | Unit: bound detection, formatting | S |
-| B4 Settings sections | Fixed, optimiser and simulation settings rendered from `optimiserParams` and `simConfigParams` with B1 labels; raw JSON and ids in a folded Technical section | analyst | Unit: every parameter-space entry appears once, in fixed or optimised | S |
-| B5 Control experiments | The same layout for control experiment SimSets: outcome is the paired difference (test minus control) with its standard error, from the existing result component | analyst | e2e smoke on an experiment fixture | S |
+| B0 Summary host and registry (**done**, not deployed) | Summary tab becomes a host resolving `(modelName, optimiserName)` to a summary component, with the generic fallback; shared building blocks extracted | analyst, pipeline (metadata interface) | Unit: resolution and fallback for an unknown model | S |
+| B1 Parameter labels (**done**, not deployed) | Human-readable names, units and number formats for C1 parameter ids (`gains.incentive`: "Incentive gain", scientific to 3 significant figures; `spans`: "Span of control"), exported by c1 beside the parameter space through the B0 metadata interface (each model package supplies its own) so the analyst does not hard-code them; unknown ids fall back to the id | c1, analyst | Unit: every C1 parameter-space id has a label | S |
+| B2 Outcome block (**done**, not deployed) | From V0: step 0 and latest centre performance, best step, change, stop reason (from the last state: converged, iteration limit, all optimised parameters at bounds), performance-by-step line chart | analyst | Unit: stop reasons on fixtures; e2e smoke on the Summary tab | M |
+| B3 Parameters found (**done**, not deployed) | Start and final values of each optimised parameter from the first and last state's `x`, with range and at-bound marker | analyst | Unit: bound detection, formatting | S |
+| B4 Settings sections (**done**, not deployed) | Fixed, optimiser and simulation settings rendered from `optimiserParams` and `simConfigParams` with B1 labels; raw JSON and ids in a folded Technical section | analyst | Unit: every parameter-space entry appears once, in fixed or optimised | S |
+| B5 Control experiments (**done**, not deployed) | The same layout for control experiment SimSets: outcome is the paired difference (test minus control) with its standard error, from the existing result component | analyst | e2e smoke on an experiment fixture | S |
 
 Done when: someone who did not set up the SimSet can tell from the Summary tab what was optimised, what was found,
 how much it improved, and why it stopped, without reading JSON.
@@ -168,6 +168,12 @@ how much it improved, and why it stopped, without reading JSON.
 ### Order
 
 V0 first, then A1 to A4 (the percentile problem misleads today), then B0 to B5.
+
+Implementation notes: shaping in `analyst/functions/sim-set-shape.ts` (design points matched to the optimiser's data
+points by configurator hash; paired differences with c1's `pairedDifference`; replicates at the 1,000-run cap left out
+of means); summary logic in `analyst/functions/summary.ts`; presentation interface `ModelPresentation` in pipeline,
+`C1Presentation` in c1, registry in `analyst/functions/presentation.ts`. The generic org config table (other pages)
+now uses mid-rank percentiles, none below 5 entries. Test fixture: SimSet 5 steps 0, 1 and 26.
 
 ## Parked
 
