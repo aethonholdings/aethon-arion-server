@@ -10,6 +10,7 @@ import { NodeProcess, Result } from "aethon-arion-db";
 import { RootModule } from "../src/modules/root/root.module";
 import { SimSetService } from "../src/modules/core/endpoints/sim-set/sim-set.service";
 import { AuthService } from "../src/modules/auth/auth.service";
+import { ProgressService } from "../src/modules/core/endpoints/progress/progress.service";
 import { NodeService } from "../src/modules/core/endpoints/node/node.service";
 import { DefaultExceptionFilter } from "../src/common/filters/default-exception/default-exception.filter";
 import { APIRequestInterceptor } from "../src/common/interceptors/api-request/api-request.interceptor";
@@ -141,6 +142,18 @@ describe("Node protocol over HTTP (e2e)", () => {
         expect(simSet.results).toBeGreaterThanOrEqual(1);
         expect(simSet.convergedSimConfigs + simSet.runningSimConfigs + simSet.failedSimConfigs).toBeLessThanOrEqual(simSet.simConfigs);
         expect(new Date(simSet.lastResultAt).getTime()).toBeGreaterThan(Date.now() - 10 * 60000);
+        // the outlook: the running SimSet still has work; with a known run time, sizes for each finish target
+        const outlook = progress.outlook;
+        expect(outlook.remainingRuns).toBeGreaterThan(0);
+        expect(outlook.typicalRunsPerSimConfig).toBeGreaterThanOrEqual(3);
+        expect(outlook.processesPerInstance).toBeGreaterThanOrEqual(1);
+        const service = app.get(ProgressService);
+        const sized = await service.outlook(60000, []);
+        expect(sized.suggestions.map((x: any) => x.finishMinutes)).toEqual([30, 60, 120, 240]);
+        // instances = ceil(runs x run time / (finish time x 4 processes per instance)), at least 1
+        const expected = (minutes: number) => Math.max(1, Math.ceil((sized.remainingRuns * 60000) / (minutes * 60000 * 4)));
+        expect(sized.suggestions.map((x: any) => x.instances)).toEqual([30, 60, 120, 240].map(expected));
+        expect((await service.outlook(null, [])).suggestions).toEqual([]);
     });
 
     it("reports no fleet when the server manages none, and resizes only through POST /fleet/scale", async () => {
@@ -164,7 +177,9 @@ describe("Node protocol over HTTP (e2e)", () => {
         });
         const first = await post(beat());
         expect(first.status).toBe(200);
-        expect(first.body.payload).toEqual({ commands: [], expectedVersion: null });
+        // no commands queued (a cancel for run 5 appears when the database holds no such run: not this test's concern)
+        expect(first.body.payload.expectedVersion).toBeNull();
+        expect(first.body.payload.commands.filter((c: any) => c.type !== "cancel")).toEqual([]);
         const repo = app.get(DataSource).getRepository(NodeProcess);
         let row = await repo.findOneByOrFail({ id: "http:i-0abc:1" });
         expect([row.machineId, row.instance, row.state, row.runId, row.clockTick, row.totalClockTicks, row.version]).toEqual(["http", "i-0abc", "simulating", 5, 40, 96, "abc1234"]);
@@ -190,6 +205,61 @@ describe("Node protocol over HTTP (e2e)", () => {
         await repo.update({ id: "http:i-0abc:1" }, { lastHeartbeatAt: new Date(Date.now() - 25 * 3600 * 1000) });
         expect(await app.get(NodeService).prune()).toBe(1);
         expect(await repo.findOneBy({ id: "http:i-0abc:1" })).toBeNull();
+    });
+
+    it("delivers remote commands to the processes they address, resends until acknowledged, and counts acknowledgements", async () => {
+        const beat = (nodeId: string, acks?: any[]) =>
+            request(app.getHttpServer())
+                .post("/arion/node/heartbeat")
+                .set("Authorization", bearer)
+                .send({ nodeId, state: "idle", completedRuns: 0, failedRuns: 0, ...(acks ? { acks } : {}) });
+        const queue = (body: any) => request(app.getHttpServer()).post("/arion/node/command").send(body);
+        const types = (response: any) => response.body.payload.commands.map((c: any) => `${c.type}:${c.id}`);
+
+        const pause = (await queue({ type: "pause", scope: "process", target: "http:i-cmd:0" })).body.payload;
+        const scale = (await queue({ type: "set-processes", scope: "instance", target: "i-cmd", processes: 2 })).body.payload;
+        expect([pause.delivered, pause.acknowledged]).toEqual([0, 0]);
+        expect(scale.args).toEqual({ processes: 2 });
+        // refused: unknown type, a target missing, set-processes on one process, a size out of range
+        expect((await queue({ type: "explode", scope: "fleet" })).status).toBe(400);
+        expect((await queue({ type: "pause", scope: "process" })).status).toBe(400);
+        expect((await queue({ type: "set-processes", scope: "process", target: "x", processes: 2 })).status).toBe(400);
+        expect((await queue({ type: "set-processes", scope: "instance", target: "i-cmd", processes: 0 })).status).toBe(400);
+
+        // process 0 gets both, process 1 of the same instance only the instance command, another instance neither
+        expect(types(await beat("http:i-cmd:0"))).toEqual([`pause:${pause.id}`, `set-processes:${scale.id}`]);
+        expect(types(await beat("http:i-cmd:1"))).toEqual([`set-processes:${scale.id}`]);
+        expect(types(await beat("http:i-other:0"))).toEqual([]);
+        // not sent again at once; acknowledged commands never again
+        expect(types(await beat("http:i-cmd:0", [{ commandId: pause.id, ok: true }, { commandId: scale.id, ok: false, message: "not under pm2" }]))).toEqual([]);
+        const dataSource = app.get(DataSource);
+        // an unacknowledged delivery is resent after 30 s
+        await dataSource.query("UPDATE node_command_delivery SET deliveredAt = NOW() - INTERVAL 60 SECOND WHERE processId = 'http:i-cmd:1'");
+        await dataSource.query("UPDATE node_command_delivery SET deliveredAt = NOW() - INTERVAL 60 SECOND WHERE processId = 'http:i-cmd:0'");
+        expect(types(await beat("http:i-cmd:0"))).toEqual([]);
+        expect(types(await beat("http:i-cmd:1"))).toEqual([`set-processes:${scale.id}`]);
+
+        const listed = (await request(app.getHttpServer()).get("/arion/node/command")).body.payload;
+        const byId = (id: number) => listed.find((c: any) => c.id === id);
+        expect([byId(pause.id).delivered, byId(pause.id).acknowledged, byId(pause.id).failed]).toEqual([1, 1, 0]);
+        expect([byId(scale.id).delivered, byId(scale.id).acknowledged, byId(scale.id).failed, byId(scale.id).lastFailure]).toEqual([2, 1, 1, "not under pm2"]);
+
+        // a restart is not sent again to the process it restarted (started after the command)
+        const restart = (await queue({ type: "restart", scope: "process", target: "http:i-cmd:2" })).body.payload;
+        const restarted = await request(app.getHttpServer())
+            .post("/arion/node/heartbeat")
+            .set("Authorization", bearer)
+            .send({ nodeId: "http:i-cmd:2", state: "idle", completedRuns: 0, failedRuns: 0, startedAt: new Date(Date.now() + 5000).toISOString() });
+        expect(types(restarted)).toEqual([`set-processes:${scale.id}`]); // the instance command still applies
+        expect(types(await beat("http:i-cmd:2"))).toEqual([`restart:${restart.id}`]);
+
+        // a fleet command reaches every process; an expired command none
+        const resume = (await queue({ type: "resume", scope: "fleet" })).body.payload;
+        expect(types(await beat("http:i-other:0"))).toEqual([`resume:${resume.id}`]);
+        await dataSource.query("UPDATE node_command SET expiresAt = NOW() - INTERVAL 1 SECOND WHERE id = ?", [resume.id]);
+        expect(types(await beat("http:i-other:1"))).toEqual([]);
+        await dataSource.query("DELETE FROM node_command_delivery");
+        await dataSource.query("DELETE FROM node_command");
     });
 });
 

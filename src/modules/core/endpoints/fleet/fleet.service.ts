@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { DataSource } from "typeorm";
 import {
     AutoScalingClient,
     DescribeAutoScalingGroupsCommand,
@@ -7,27 +8,96 @@ import {
 } from "@aws-sdk/client-auto-scaling";
 import { DescribeInstancesCommand, EC2Client } from "@aws-sdk/client-ec2";
 import environment from "../../../../../env/environment";
-import { FleetCountsDTO, FleetDTO, FleetInstanceDTO, FleetInstancePhase } from "./fleet.dto";
+import { FleetAutoStopDTO, FleetCountsDTO, FleetDTO, FleetInstanceDTO, FleetInstancePhase } from "./fleet.dto";
 
 type Client = { send: (command: any) => Promise<any> };
 
 /** Tag a node instance sets on itself once its node processes run (deploy/aws/node-setup.sh). */
 export const NODE_READY_TAG = "arion:node-ready";
 
-/** The node fleet: an AWS Auto Scaling group whose size the analyst can set (env `fleet`). */
+/** How often the idle auto-stop checks for work. */
+export const IDLE_CHECK_MS = 60000;
+
+/**
+ * The node fleet: an AWS Auto Scaling group whose size the analyst can set (env `fleet`), and that is stopped when it
+ * has had nothing to do for `fleet.idleStopMinutes` (node plan step 3.2).
+ */
 @Injectable()
-export class FleetService {
+export class FleetService implements OnModuleInit, OnModuleDestroy {
     private _logger: Logger = new Logger(FleetService.name);
     private _group: string | null;
     private _autoScaling: Client | null;
     private _ec2: Client | null;
+    private _idleStopMinutes: number;
+    private _idleSince: Date | null = null;
+    private _lastStoppedAt: Date | null = null;
+    private _timer: NodeJS.Timeout | null = null;
 
-    constructor() {
+    constructor(private dataSource: DataSource) {
         const fleet = environment().fleet;
+        this._idleStopMinutes = fleet?.idleStopMinutes ?? 15;
         this._group = fleet?.autoScalingGroup ?? null;
         // credentials come from the instance role (no keys are stored)
         this._autoScaling = this._group ? new AutoScalingClient({ region: fleet?.region }) : null;
         this._ec2 = this._group ? new EC2Client({ region: fleet?.region }) : null;
+    }
+
+    onModuleInit(): void {
+        if (!this._group || this._idleStopMinutes <= 0) return;
+        this._timer = setInterval(() => void this.checkIdle().catch((error) => this._logger.warn(`Idle check failed: ${error?.message ?? error}`)), IDLE_CHECK_MS);
+        this._timer.unref?.();
+    }
+
+    onModuleDestroy(): void {
+        if (this._timer) clearInterval(this._timer);
+    }
+
+    /** Sets the auto-stop delay (tests). */
+    setIdleStopMinutes(minutes: number): void {
+        this._idleStopMinutes = minutes;
+    }
+
+    /**
+     * True when there is nothing for the fleet to do: no SimSet that is not completed or failed, and no run handed out
+     * whose lease has not expired.
+     */
+    async idle(): Promise<boolean> {
+        const [[simSets], [runs]] = await Promise.all([
+            this.dataSource.query(`SELECT COUNT(*) AS n FROM sim_set WHERE state NOT IN ('completed', 'failed')`),
+            this.dataSource.query(`SELECT COUNT(*) AS n FROM run WHERE resultId IS NULL AND failedAt IS NULL AND leaseExpiresAt > NOW()`)
+        ]);
+        return Number(simSets?.n ?? 0) === 0 && Number(runs?.n ?? 0) === 0;
+    }
+
+    /**
+     * The idle auto-stop check (every minute): records since when the fleet has had no work, and scales it to 0 once
+     * that has lasted `idleStopMinutes`. Returns true when it stopped the fleet.
+     */
+    async checkIdle(now: Date = new Date()): Promise<boolean> {
+        if (!this._group || this._idleStopMinutes <= 0) return false;
+        if (!(await this.idle())) {
+            this._idleSince = null;
+            return false;
+        }
+        if (!this._idleSince) this._idleSince = now;
+        if (now.getTime() - this._idleSince.getTime() < this._idleStopMinutes * 60000) return false;
+        const fleet = await this.get();
+        if (!fleet.enabled || (fleet.desired ?? 0) === 0) return false;
+        this._logger.log(`No work for ${this._idleStopMinutes} minutes: stopping the fleet (${fleet.desired} instances)`);
+        await this.scale(0);
+        this._lastStoppedAt = now;
+        this._idleSince = null;
+        return true;
+    }
+
+    private _autoStop(): FleetAutoStopDTO {
+        const enabled = this._idleStopMinutes > 0;
+        return {
+            idleStopMinutes: enabled ? this._idleStopMinutes : 0,
+            idleSince: enabled && this._idleSince ? this._idleSince.toISOString() : null,
+            stopsAt: enabled && this._idleSince ? new Date(this._idleSince.getTime() + this._idleStopMinutes * 60000).toISOString() : null,
+            lastStoppedAt: this._lastStoppedAt ? this._lastStoppedAt.toISOString() : null
+        };
     }
 
     /** Replaces the AWS clients (tests). */
@@ -83,7 +153,8 @@ export class FleetService {
             max: group.MaxSize ?? 0,
             counts,
             instances,
-            lastError: counts.pending > 0 ? await this._lastLaunchError() : null
+            lastError: counts.pending > 0 ? await this._lastLaunchError() : null,
+            autoStop: this._autoStop()
         };
     }
 

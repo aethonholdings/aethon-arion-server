@@ -58,9 +58,9 @@ tickets without results do not accumulate.
 
 | Step | Change | Packages | Tests | Size |
 |---|---|---|---|---|
-| 3.1 Remote commands | Drain, pause, resume, restart, set processes per instance; addressed to a process, an instance or the fleet; queued on the server, delivered in heartbeat replies, acknowledged. Buttons on the Monitor | server, db, node, analyst | e2e: command delivered once and acknowledged; node unit per command | M |
-| 3.2 Idle auto-stop | Every minute the server checks: fleet above 0, no dispatchable work and no runs in flight for N minutes (`fleet.idleStopMinutes`, default 15) means scale to 0. The Monitor shows the countdown | server, analyst | Unit with fake clock and fleet | S |
-| 3.3 Fleet size suggestion | From outstanding work, average run time and processes per instance, the Monitor suggests a fleet size for a chosen finish time | server (progress), analyst | Unit | S |
+| 3.1 Remote commands (**done**) | Drain, pause, resume, restart, set processes per instance; addressed to a process, an instance or the fleet; queued on the server (`POST/GET /arion/node/command`, tables `node_command`, `node_command_delivery`), delivered in heartbeat replies, resent every 30 s until acknowledged, expire after 10 min; a restart is never redelivered to the process it restarted. Buttons on the Monitor with a command log. Pause lets the run finish; drain cancels and releases it; both hold until resume (a pm2 restart clears the hold) | server, db, node, analyst | e2e: command delivered once and acknowledged; node unit per command | M |
+| 3.2 Idle auto-stop (**done**) | Every minute the server checks: fleet above 0, no SimSet that is not completed or failed and no run with a live lease for N minutes (`fleet.idleStopMinutes`, default 15, 0 off) means scale to 0. The Monitor shows the countdown and the last auto-stop | server, analyst | Unit with fake clock and fleet | S |
+| 3.3 Fleet size suggestion (**done**) | `progress.outlook`: known outstanding runs (unconverged sim configs of running steps at the typical runs per sim config, plus org configs still to create; later steps not included, so a lower bound), time at the current rate, and instances to finish in 30 min, 1 h, 2 h, 4 h; clicking one fills the fleet size | server (progress), analyst | Unit | S |
 
 Done when: a run can be drained, paused and resumed from the Monitor, and a fleet left on with no work stops itself.
 

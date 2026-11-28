@@ -61,6 +61,26 @@ export class ProgressSimSetDTO {
     @ApiPropertyOptional() lastResultAt: string | null;
 }
 
+export class ProgressSuggestionDTO {
+    @ApiProperty({ description: "Target time to finish the known work (minutes)" }) finishMinutes: number;
+    @ApiProperty({ description: "Instances needed to finish it in that time (not capped by the fleet maximum)" }) instances: number;
+}
+
+/**
+ * The work outstanding and fleet sizes that would finish it in a given time (node plan step 3.3). The work is what is
+ * known now: the runs still due for unconverged simulation configurations of running steps, and for org configs a
+ * convergence test still has to create. Later optimiser steps are not included, so this is a lower bound.
+ */
+export class ProgressOutlookDTO {
+    @ApiProperty({ description: "Runs still due (estimate)" }) remainingRuns: number;
+    @ApiProperty({ description: "Runs a simulation configuration typically needs to converge (this server's data)" }) typicalRunsPerSimConfig: number;
+    @ApiProperty({ description: "Node processes per fleet instance (from heartbeats; 4 when unknown)" }) processesPerInstance: number;
+    @ApiPropertyOptional({ description: "Average run time used (ms), or null when unknown" }) averageRunMs: number | null;
+    @ApiPropertyOptional({ description: "Minutes the work takes with the processes running now, or null" }) minutesAtCurrentRate: number | null;
+    @ApiProperty({ type: ProgressSuggestionDTO, isArray: true, description: "Empty when the run time is unknown or there is no work" })
+    suggestions: ProgressSuggestionDTO[];
+}
+
 export class ProgressDTO {
     @ApiProperty() generatedAt: string;
     @ApiProperty({ type: ProgressActivityDTO }) activity: ProgressActivityDTO;
@@ -70,4 +90,5 @@ export class ProgressDTO {
     @ApiPropertyOptional({ description: "The node code version deployed with the server" }) expectedNodeVersion: string | null;
     @ApiProperty({ type: ProgressSimSetDTO, isArray: true, description: "Running SimSets, and those finished in the last 24 hours" })
     simSets: ProgressSimSetDTO[];
+    @ApiProperty({ type: ProgressOutlookDTO }) outlook: ProgressOutlookDTO;
 }

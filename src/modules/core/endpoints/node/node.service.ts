@@ -3,6 +3,7 @@ import { DataSource, LessThan } from "typeorm";
 import { NodeProcess, Run } from "aethon-arion-db";
 import environment from "../../../../../env/environment";
 import { HeartbeatDTO, HeartbeatReplyDTO } from "./node.dto";
+import { NodeCommandService } from "./node-command.service";
 
 const DAY_MS = 24 * 3600 * 1000;
 const PRUNE_EVERY_MS = 10 * 60 * 1000;
@@ -15,7 +16,10 @@ export class NodeService {
     private _expectedVersion: string | null;
     private _leaseSeconds: number;
 
-    constructor(private dataSource: DataSource) {
+    constructor(
+        private dataSource: DataSource,
+        private commands: NodeCommandService
+    ) {
         this._expectedVersion = environment().nodes?.expectedVersion ?? null;
         this._leaseSeconds = environment().options.runLeaseSeconds ?? 600;
     }
@@ -24,10 +28,11 @@ export class NodeService {
     async heartbeat(heartbeat: HeartbeatDTO, machineId?: string): Promise<HeartbeatReplyDTO> {
         const now = new Date();
         const parts = heartbeat.nodeId.split(":");
+        const instance = parts.length >= 3 ? parts.slice(1, -1).join(":") : null;
         await this.dataSource.getRepository(NodeProcess).save({
             id: heartbeat.nodeId,
             machineId: machineId ?? parts[0],
-            instance: parts.length >= 3 ? parts.slice(1, -1).join(":") : null,
+            instance,
             state: heartbeat.state,
             runId: heartbeat.run?.runId ?? null,
             simConfigId: heartbeat.run?.simConfigId ?? null,
@@ -56,8 +61,10 @@ export class NodeService {
         if (now.getTime() - this._lastPrune > PRUNE_EVERY_MS) {
             this._lastPrune = now.getTime();
             await this.prune(now);
+            await this.commands.prune();
         }
-        const commands: any[] = [];
+        await this.commands.acknowledge(heartbeat.nodeId, heartbeat.acks);
+        const commands: any[] = await this.commands.due(heartbeat.nodeId, instance, heartbeat.startedAt ? new Date(heartbeat.startedAt) : null);
         const cancel = heartbeat.run?.runId !== undefined && heartbeat.run?.runId !== null ? await this._cancelReason(heartbeat.run.runId, heartbeat.nodeId) : null;
         if (cancel) commands.push({ type: "cancel", runId: heartbeat.run!.runId, reason: cancel });
         return { commands, expectedVersion: this._expectedVersion };

@@ -46,6 +46,19 @@ Files: `template.yaml` (CloudFormation), `main-setup.sh` (main instance), `node-
 3. Set the fleet back to 0 when the work is done (Monitor page: Stop all). Spot instances can be reclaimed at any
    time; their unfinished runs are handed out again.
 
+## Control from the Monitor
+
+| Control | Behaviour |
+|---|---|
+| Pause / Resume (process, instance, all) | Pause: the run in progress finishes and is posted, then no new work. Resume: takes work again |
+| Drain | The run in progress is cancelled and handed out again at once; no new work until Resume |
+| Restart | The run in progress is handed out again and the process restarts (pm2) |
+| Set processes (instance) | `pm2 scale arion-node <n>` on that instance (until the instance is replaced) |
+| Idle auto-stop | With no running SimSet and no run in flight for 15 minutes the fleet is set to 0 (`fleet.idleStopMinutes` in the server environment; 0 switches it off). The Monitor shows the countdown |
+| Fleet size suggestion | The Monitor estimates the known outstanding runs and suggests instances to finish them in 30 min to 4 h |
+
+Commands reach processes with their next heartbeat (within about 10 s) and expire after 10 minutes.
+
 ## Node robustness
 
 | Event | Behaviour |

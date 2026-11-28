@@ -6,6 +6,8 @@ import {
     OptimiserState,
     Run,
     NodeProcess,
+    NodeCommand,
+    NodeCommandDelivery,
     OrgConfig,
     Result,
     SimConfig,
@@ -28,7 +30,9 @@ import { DatabaseService } from "./services/database.service";
             StateSpacePoint,
             OptimiserState,
             Run,
-            NodeProcess
+            NodeProcess,
+            NodeCommand,
+            NodeCommandDelivery
         ])
     ],
     providers: [DatabaseService],

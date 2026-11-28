@@ -27,6 +27,14 @@ export class FleetCountsDTO {
     @ApiProperty({ description: "Instances on their way to taking work: target minus running, at least 0" }) pending: number;
 }
 
+/** Idle auto-stop (node plan step 3.2): the fleet is scaled to 0 after `idleStopMinutes` without work. */
+export class FleetAutoStopDTO {
+    @ApiProperty({ description: "Minutes without work before the fleet is stopped; 0 when auto-stop is off" }) idleStopMinutes: number;
+    @ApiPropertyOptional({ description: "Since when there has been no work and no run in flight, or null" }) idleSince: string | null;
+    @ApiPropertyOptional({ description: "When the fleet will be stopped unless work appears, or null" }) stopsAt: string | null;
+    @ApiPropertyOptional({ description: "When auto-stop last stopped the fleet, or null" }) lastStoppedAt: string | null;
+}
+
 export class FleetDTO {
     @ApiProperty({ description: "False when the server is not configured to manage a node fleet" }) enabled: boolean;
     @ApiPropertyOptional() group?: string;
@@ -37,6 +45,7 @@ export class FleetDTO {
     @ApiPropertyOptional({ type: FleetInstanceDTO, isArray: true }) instances?: FleetInstanceDTO[];
     @ApiPropertyOptional({ description: "Why the group could not start instances recently (e.g. no Spot capacity)" })
     lastError?: string | null;
+    @ApiPropertyOptional({ type: FleetAutoStopDTO }) autoStop?: FleetAutoStopDTO;
 }
 
 export class FleetScaleDTO {

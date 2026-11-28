@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { States } from "aethon-arion-pipeline";
-import { ProgressDTO, ProgressNodeDTO, ProgressProcessDTO, ProgressSimSetDTO } from "./progress.dto";
+import { ProgressDTO, ProgressNodeDTO, ProgressOutlookDTO, ProgressProcessDTO, ProgressSimSetDTO } from "./progress.dto";
 import environment from "../../../../../env/environment";
 
 /** Seconds without a heartbeat after which a process counts as silent. */
@@ -13,10 +13,15 @@ export const ACTIVITY_WINDOW_MINUTES = 5;
 const num = (value: any): number => Number(value ?? 0);
 const iso = (value: any): string | null => (value ? new Date(value).toISOString() : null);
 
+/** Finish times (minutes) the Monitor suggests fleet sizes for. */
+export const FINISH_TARGETS_MINUTES = [30, 60, 120, 240];
+
 /** A read-only snapshot of the work in progress: nodes, throughput and SimSet convergence, for monitoring. */
 @Injectable()
 export class ProgressService {
     private _expectedVersion: string | null = environment().nodes?.expectedVersion ?? null;
+    private _minSimRuns: number = environment().options.minSimRuns ?? 3;
+    private _minOrgConfigs: number = environment().options.minOrgConfigs ?? 3;
 
     constructor(private dataSource: DataSource) {}
 
@@ -121,6 +126,7 @@ export class ProgressService {
         }));
 
         const results = num(activity?.results);
+        const outlook = await this.outlook(averageRunMs, processes);
         return {
             generatedAt: new Date().toISOString(),
             activity: {
@@ -153,7 +159,60 @@ export class ProgressService {
                     results: num(counts[num(s.id)]?.results),
                     lastResultAt: iso(counts[num(s.id)]?.lastResultAt)
                 })
+            ),
+            outlook
+        };
+    }
+
+    /** The known outstanding work and the fleet sizes that would finish it in the FINISH_TARGETS_MINUTES. */
+    async outlook(averageRunMs: number | null, processes: ProgressProcessDTO[]): Promise<ProgressOutlookDTO> {
+        const q = (sql: string, params: any[] = []) => this.dataSource.query(sql, params);
+        // runs a converged simConfig needed, over the last day's convergence (falls back to minSimRuns)
+        const [[typical], [due], [missing]] = await Promise.all([
+            q(`SELECT AVG(runCount) AS n FROM sim_config WHERE converged = 1 AND end > NOW() - INTERVAL 1 DAY`),
+            // unconverged simConfigs of steps still running: the runs they still need, at least one each
+            q(
+                `SELECT COUNT(*) AS configs, SUM(t.runCount) AS runs FROM (
+                     SELECT DISTINCT sc.id, sc.runCount FROM sim_config sc
+                     JOIN optimiser_state_convergence_tests_convergence_test l ON l.convergenceTestId = sc.convergenceTestId
+                     JOIN optimiser_state o ON o.id = l.optimiserStateId JOIN sim_set s ON s.id = o.simSetId
+                     WHERE sc.converged = 0 AND sc.state <> ? AND o.status NOT IN (?, ?) AND s.state NOT IN (?, ?)) t`,
+                [States.FAILED, States.COMPLETED, States.FAILED, States.COMPLETED, States.FAILED]
+            ),
+            // org configs the unconverged convergence tests of running steps have still to create
+            q(
+                `SELECT SUM(GREATEST(0, GREATEST(?, COALESCE(t.requiredOrgConfigs, 0)) - t.orgConfigCount)) AS n FROM (
+                     SELECT DISTINCT ct.id, ct.orgConfigCount, ct.requiredOrgConfigs FROM convergence_test ct
+                     JOIN optimiser_state_convergence_tests_convergence_test l ON l.convergenceTestId = ct.id
+                     JOIN optimiser_state o ON o.id = l.optimiserStateId JOIN sim_set s ON s.id = o.simSetId
+                     WHERE ct.converged = 0 AND ct.state <> ? AND o.status NOT IN (?, ?) AND s.state NOT IN (?, ?)) t`,
+                [this._minOrgConfigs, States.FAILED, States.COMPLETED, States.FAILED, States.COMPLETED, States.FAILED]
             )
+        ]);
+        const perConfig = Math.max(this._minSimRuns, Math.round(num(typical?.n)) || this._minSimRuns);
+        const configs = num(due?.configs);
+        // each unconverged simConfig: its typical total less the runs it has, at least one
+        const runsDue = configs > 0 ? Math.max(configs, configs * perConfig - num(due?.runs)) : 0;
+        const remainingRuns = Math.round(runsDue + num(missing?.n) * perConfig);
+        // processes per fleet instance: the most heard from on one EC2 instance in the last hour
+        const perInstance = new Map<string, number>();
+        for (const p of processes) if (p.instance?.startsWith("i-") && !p.silent) perInstance.set(p.instance, (perInstance.get(p.instance) ?? 0) + 1);
+        const processesPerInstance = Math.max(0, ...perInstance.values()) || 4;
+        const workingProcesses = processes.filter((p) => !p.silent).length;
+        const workMs = averageRunMs !== null ? remainingRuns * averageRunMs : null;
+        return {
+            remainingRuns,
+            typicalRunsPerSimConfig: perConfig,
+            processesPerInstance,
+            averageRunMs,
+            minutesAtCurrentRate: workMs !== null && workingProcesses > 0 ? Math.round(workMs / workingProcesses / 60000) : null,
+            suggestions:
+                workMs !== null && remainingRuns > 0
+                    ? FINISH_TARGETS_MINUTES.map((finishMinutes) => ({
+                          finishMinutes,
+                          instances: Math.max(1, Math.ceil(workMs / (finishMinutes * 60000 * processesPerInstance)))
+                      }))
+                    : []
         };
     }
 }
