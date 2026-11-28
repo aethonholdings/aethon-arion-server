@@ -138,11 +138,24 @@ Proposed layout, top to bottom:
 | Simulation settings | 100 days per run; seed 1136049323; random streams random |
 | Technical | Ids and class names (SimSet id, current state link, optimiser class), folded by default |
 
+Polymorphism: the layout above is the C1 gradient ascent case. Other models (C2, C3 and later) have different parameter
+spaces, outcomes and diagnostics, and other optimisers (control experiment, future ones) have different notions of
+"result", so the tab is not one template:
+
+- The Summary tab is a host that picks a summary component by model and optimiser (registry keyed on `modelName` and
+  `optimiserName`, with a generic fallback that shows the header, the settings sections and the technical section).
+- Each model package supplies its presentation metadata (parameter labels, units, formats, grouping of fixed
+  settings, which outputs make up the outcome); the analyst supplies the components. An optimiser supplies the outcome
+  block (gradient ascent: improvement and stop reason; control experiment: paired difference).
+- Shared pieces (header, settings table, parameters-found table, performance chart) are reusable building blocks, so a
+  new model adds metadata and at most one component, not a new page.
+
 Plan:
 
 | Step | Change | Packages | Tests | Size |
 |---|---|---|---|---|
-| B1 Parameter labels | Human-readable names, units and number formats for C1 parameter ids (`gains.incentive`: "Incentive gain", scientific to 3 significant figures; `spans`: "Span of control"), exported by c1 beside the parameter space so the analyst does not hard-code them; unknown ids fall back to the id | c1, analyst | Unit: every C1 parameter-space id has a label | S |
+| B0 Summary host and registry | Summary tab becomes a host resolving `(modelName, optimiserName)` to a summary component, with the generic fallback; shared building blocks extracted | analyst, pipeline (metadata interface) | Unit: resolution and fallback for an unknown model | S |
+| B1 Parameter labels | Human-readable names, units and number formats for C1 parameter ids (`gains.incentive`: "Incentive gain", scientific to 3 significant figures; `spans`: "Span of control"), exported by c1 beside the parameter space through the B0 metadata interface (each model package supplies its own) so the analyst does not hard-code them; unknown ids fall back to the id | c1, analyst | Unit: every C1 parameter-space id has a label | S |
 | B2 Outcome block | From V0: step 0 and latest centre performance, best step, change, stop reason (from the last state: converged, iteration limit, all optimised parameters at bounds), performance-by-step line chart | analyst | Unit: stop reasons on fixtures; e2e smoke on the Summary tab | M |
 | B3 Parameters found | Start and final values of each optimised parameter from the first and last state's `x`, with range and at-bound marker | analyst | Unit: bound detection, formatting | S |
 | B4 Settings sections | Fixed, optimiser and simulation settings rendered from `optimiserParams` and `simConfigParams` with B1 labels; raw JSON and ids in a folded Technical section | analyst | Unit: every parameter-space entry appears once, in fixed or optimised | S |
@@ -153,7 +166,7 @@ how much it improved, and why it stopped, without reading JSON.
 
 ### Order
 
-V0 first, then A1 to A4 (the percentile problem misleads today), then B1 to B5.
+V0 first, then A1 to A4 (the percentile problem misleads today), then B0 to B5.
 
 ## Parked
 
