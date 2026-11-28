@@ -30,6 +30,7 @@ export default () =>
             minSimRuns: 10,
             maxSimRuns: 1000,
             maxRunFailures: 3,
+            runLeaseSeconds: 600,
             randomStreamType: "random",
             simulationDays: 100,
             // this following casting is an inexplicable issue with Typescript compilation on inheritance with protected variables

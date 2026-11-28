@@ -9,6 +9,7 @@ import { SimSetService } from "../src/modules/core/endpoints/sim-set/sim-set.ser
 import { SimConfigService } from "../src/modules/core/endpoints/sim-config/sim-config.service";
 import { ResultService } from "../src/modules/core/endpoints/result/result.service";
 import { RunService } from "../src/modules/core/endpoints/run/run.service";
+import { NodeService } from "../src/modules/core/endpoints/node/node.service";
 
 /** Data integrity of the dispatch / result workflow under concurrency, retries and late results. */
 describe("Dispatch and result integrity (e2e)", () => {
@@ -335,5 +336,60 @@ describe("Dispatch and result integrity (e2e)", () => {
         await expect(
             simSetService.create({ modelName: "C1", description: "bad", optimiserName: "C1ControlExperimentOptimiser", optimiserParams: { config: {}, orgConfigs: 1 } } as any)
         ).rejects.toThrow(/orgConfigs/);
+    });
+
+    it("hands out a run whose lease expired again, with the same random streams, instead of a new run", async () => {
+        await dataSource.query("DELETE FROM sim_set");
+        await simSetService.create({ modelName: "C1", description: "leases", simConfigParams: { days: 3, randomStreamType: "random" }, optimiserParams: optimiserParams() } as any);
+        const first = await simConfigService.next("node-a:i-1:0");
+        const runs = () => dataSource.getRepository(Run).find({ where: { simConfigId: first.id }, order: { runIndex: "ASC" } });
+        let [ticket] = await runs();
+        // a new run's lease is the configured 600 s
+        const lease = new Date(ticket.leaseExpiresAt as any).getTime() - Date.now();
+        expect(lease).toBeGreaterThan(590000);
+        expect(lease).toBeLessThan(610000);
+        // within its lease the run is not handed out again: the next request gets a new run
+        const second = await simConfigService.next("node-b:i-2:0");
+        expect(second.runId).not.toBe(first.runId);
+        // after it expires it is handed out again: same run, same random streams, the simConfig's run count unchanged
+        await dataSource.getRepository(Run).update(first.runId, { leaseExpiresAt: new Date(Date.now() - 1000) });
+        const dispatchedBefore = (await dataSource.getRepository(SimConfig).findOneByOrFail({ id: first.id })).dispatchedRuns;
+        const again = await simConfigService.next("node-c:i-3:0");
+        expect(again.runId).toBe(first.runId);
+        expect(again.runIndex).toBe(first.runIndex);
+        expect(again.seedKeys).toEqual(first.seedKeys);
+        expect((await dataSource.getRepository(SimConfig).findOneByOrFail({ id: first.id })).dispatchedRuns).toBe(dispatchedBefore);
+        [ticket] = await runs();
+        expect([ticket.nodeId, ticket.reissueCount]).toEqual(["node-c:i-3:0", 1]);
+        // a run dispatched before leases existed counts as expired once a lease's time has passed
+        await dataSource.getRepository(Run).update(second.runId, { leaseExpiresAt: null, dispatchedAt: new Date(Date.now() - 3600 * 1000) });
+        expect((await simConfigService.next("node-d:i-4:0")).runId).toBe(second.runId);
+        // runs that are never answered do not pile up: while they keep expiring, the same tickets come back
+        const count = (await runs()).length;
+        for (let i = 0; i < 5; i++) {
+            await dataSource.query("UPDATE run SET leaseExpiresAt = NOW() - INTERVAL 1 SECOND WHERE simConfigId = ? AND resultId IS NULL", [first.id]);
+            await simConfigService.next("node-e:i-5:0");
+        }
+        expect((await runs()).length).toBe(count);
+        // the result of a run handed out twice is recorded once
+        const result = await simulate(again);
+        const a = await resultService.create(result);
+        const b = await resultService.create(result);
+        expect(b.id).toBe(a.id);
+    });
+
+    it("extends a run's lease with heartbeats from the process running it, and only from that process", async () => {
+        await dataSource.query("DELETE FROM sim_set");
+        await simSetService.create({ modelName: "C1", description: "renew", simConfigParams: { days: 4, randomStreamType: "random" }, optimiserParams: optimiserParams() } as any);
+        const job = await simConfigService.next("renew-a:i-1:0");
+        await dataSource.getRepository(Run).update(job.runId, { leaseExpiresAt: new Date(Date.now() + 5000) });
+        const nodes = moduleRef.get(NodeService);
+        const beat = (nodeId: string) => nodes.heartbeat({ nodeId, state: "simulating", completedRuns: 0, failedRuns: 0, run: { runId: job.runId, clockTick: 1, totalClockTicks: 10, startedAt: new Date().toISOString() } } as any, nodeId.split(":")[0]);
+        await beat("renew-b:i-2:0"); // another process: no effect
+        let lease = new Date((await dataSource.getRepository(Run).findOneByOrFail({ id: job.runId })).leaseExpiresAt as any).getTime();
+        expect(lease - Date.now()).toBeLessThan(10000);
+        await beat("renew-a:i-1:0");
+        lease = new Date((await dataSource.getRepository(Run).findOneByOrFail({ id: job.runId })).leaseExpiresAt as any).getTime();
+        expect(lease - Date.now()).toBeGreaterThan(590000);
     });
 });

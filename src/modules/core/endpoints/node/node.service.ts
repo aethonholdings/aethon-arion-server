@@ -1,6 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { DataSource, LessThan } from "typeorm";
-import { NodeProcess } from "aethon-arion-db";
+import { NodeProcess, Run } from "aethon-arion-db";
 import environment from "../../../../../env/environment";
 import { HeartbeatDTO, HeartbeatReplyDTO } from "./node.dto";
 
@@ -13,9 +13,11 @@ export class NodeService {
     private _logger: Logger = new Logger(NodeService.name);
     private _lastPrune: number = 0;
     private _expectedVersion: string | null;
+    private _leaseSeconds: number;
 
     constructor(private dataSource: DataSource) {
         this._expectedVersion = environment().nodes?.expectedVersion ?? null;
+        this._leaseSeconds = environment().options.runLeaseSeconds ?? 600;
     }
 
     /** Records a heartbeat; `machineId` is the authorised node's machine id (from its key). */
@@ -41,6 +43,16 @@ export class NodeService {
             startedAt: heartbeat.startedAt ? new Date(heartbeat.startedAt) : null,
             lastHeartbeatAt: now
         });
+        // the run in progress stays this process's: its lease is extended (only while the run is still this process's
+        // and has no result; a run handed out again to another process is not taken back)
+        if (heartbeat.run?.runId !== undefined && heartbeat.run?.runId !== null) {
+            await this.dataSource
+                .createQueryBuilder()
+                .update(Run)
+                .set({ leaseExpiresAt: () => "GREATEST(COALESCE(leaseExpiresAt, NOW()), NOW() + INTERVAL " + Math.round(this._leaseSeconds) + " SECOND)" })
+                .where("id = :id AND nodeId = :nodeId AND resultId IS NULL AND failedAt IS NULL", { id: heartbeat.run.runId, nodeId: heartbeat.nodeId })
+                .execute();
+        }
         if (now.getTime() - this._lastPrune > PRUNE_EVERY_MS) {
             this._lastPrune = now.getTime();
             await this.prune(now);

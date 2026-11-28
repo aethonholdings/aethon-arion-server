@@ -99,6 +99,7 @@ export default () =>
             minSimRuns: 10,
             maxSimRuns: 1000,
             maxRunFailures: 3,
+            runLeaseSeconds: 600,
             randomStreamType: "random",
             simulationDays: 100,
             models: [C1 as unknown as Model]

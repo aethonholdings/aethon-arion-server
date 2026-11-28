@@ -21,6 +21,7 @@ export class SimConfigService {
     private _logger: Logger = new Logger(SimConfigService.name);
     private _dev: boolean = false;
     private _saveStateSpace: boolean = false;
+    private _leaseSeconds: number = 600;
 
     constructor(
         private dataSource: DataSource,
@@ -31,6 +32,7 @@ export class SimConfigService {
         const env = environment();
         this._dev = env.root.dev;
         this._saveStateSpace = env.options.storeStateSpace === true;
+        this._leaseSeconds = env.options.runLeaseSeconds ?? 600;
     }
 
     /**
@@ -77,6 +79,35 @@ export class SimConfigService {
             });
             if (!simConfig) return null; // converged between the candidate query and the lock
 
+            // a run whose lease expired without a result (its node stopped, or never received the job) is handed out
+            // again before any new run: same runIndex, so the same random streams. Runs dispatched before leases
+            // existed count as expired once a lease's time has passed.
+            const now = new Date();
+            const leaseMs: number = await this._leaseMs(simConfig.id, tEntityManager);
+            const expired: Run | null = await tEntityManager
+                .getRepository(Run)
+                .createQueryBuilder("run")
+                .where("run.simConfigId = :simConfigId", { simConfigId: simConfig.id })
+                .andWhere("run.resultId IS NULL AND run.failedAt IS NULL")
+                .andWhere("(run.leaseExpiresAt < :now OR (run.leaseExpiresAt IS NULL AND run.dispatchedAt < :old))", {
+                    now,
+                    old: new Date(now.getTime() - leaseMs)
+                })
+                .orderBy("run.runIndex", "ASC")
+                .limit(1)
+                .setLock("pessimistic_write")
+                .getOne();
+            if (expired) {
+                await tEntityManager.getRepository(Run).update(expired.id, {
+                    nodeId: String(nodeId ?? "unknown"),
+                    dispatchedAt: now,
+                    leaseExpiresAt: new Date(now.getTime() + leaseMs),
+                    reissueCount: (expired.reissueCount ?? 0) + 1
+                });
+                if (this._dev) this._logger.log(`Run ${expired.id} (lease expired) handed out again to ${nodeId}`);
+                return { simConfigId: simConfig.id, runId: expired.id, runIndex: expired.runIndex };
+            }
+
             const runIndex: number = simConfig.dispatchedRuns + 1;
             await tEntityManager.getRepository(SimConfig).update(simConfig.id, {
                 dispatchedRuns: runIndex,
@@ -85,7 +116,12 @@ export class SimConfigService {
             });
             const run: Run = await tEntityManager
                 .getRepository(Run)
-                .save({ simConfigId: simConfig.id, runIndex: runIndex, nodeId: String(nodeId ?? "unknown") });
+                .save({
+                    simConfigId: simConfig.id,
+                    runIndex: runIndex,
+                    nodeId: String(nodeId ?? "unknown"),
+                    leaseExpiresAt: new Date(now.getTime() + leaseMs)
+                });
             return { simConfigId: simConfig.id, runId: run.id, runIndex: runIndex };
         });
         if (!dispatched) return null;
@@ -116,6 +152,16 @@ export class SimConfigService {
             runIndex: dispatched.runIndex,
             seedKeys: [baseSeed, replicate, dispatched.runIndex]
         } as SimConfigDTO;
+    }
+
+    /**
+     * Lease of a run of this simConfig: options.runLeaseSeconds (default 600 s), or three times the simConfig's average
+     * run time when that is longer.
+     */
+    private async _leaseMs(simConfigId: number, tEntityManager: EntityManager): Promise<number> {
+        const [row] = await tEntityManager.query("SELECT AVG(durationSec) AS avg FROM result WHERE simConfigId = ?", [simConfigId]);
+        const average: number = Number(row?.avg ?? 0);
+        return Math.max(this._leaseSeconds, 3 * (Number.isFinite(average) ? average : 0)) * 1000;
     }
 
     findOne(id: number): Promise<SimConfigDTO> {
