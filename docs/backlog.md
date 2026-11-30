@@ -184,15 +184,21 @@ The SimSet page loaded `GET /sim-set/:id`: every step, design point, sim config 
 | Step | Change | Status |
 |---|---|---|
 | 0 Measure | Endpoint times and sizes on arion-main, slow query log, CPU credits | Open (needs the AWS connector) |
-| 1 Compress | nginx gzip for JSON, scripts and CSS (`deploy/aws/main-setup.sh`) | **done**, not deployed |
-| 2 Slim SimSet endpoint | `GET /sim-set/:id/summary`: the same shape without org config tensors, built with plain queries; the SimSet page, its org config page, clone and "run again" use it | **done**, not deployed |
-| 3 Refresh only on change | `GET /sim-set/:id/version`; the page polls the version every minute only while the SimSet runs and reloads only when it changed; finished SimSets are not polled | **done**, not deployed |
-| 4 Cache | Summaries cached by version (16 SimSets): a finished SimSet is built once | **done**, not deployed |
-| 5 Lean results | `GET /sim-config/:id/result` without agent states, priority tensors, plant, board and the sim config and org config; `?full=true` for the complete results | **done**, not deployed |
+| 1 Compress | nginx gzip for JSON, scripts and CSS (`deploy/aws/main-setup.sh`) | **done** |
+| 2 Slim SimSet endpoint | `GET /sim-set/:id/summary`: the same shape without org config tensors, built with plain queries; the SimSet page, its org config page, clone and "run again" use it | **done** |
+| 3 Refresh only on change | `GET /sim-set/:id/version`; the page polls the version every minute only while the SimSet runs and reloads only when it changed; finished SimSets are not polled | **done** |
+| 4 Cache | Summaries cached by version (16 SimSets): a finished SimSet is built once | **done** |
+| 5 Lean results | `GET /sim-config/:id/result` without agent states, priority tensors, plant, board and the sim config and org config; `?full=true` for the complete results | **done** |
 | 6 Database | Indexes on hot paths; stored last-result time for the Monitor | Open |
 | 7 Instance | Unlimited burst or a non-burstable instance, if step 0 shows CPU limits | Open |
 
-`GET /sim-set/:id` is unchanged for other clients.
+`GET /sim-set/:id` is unchanged for other clients. Deployed 2026-11-30, measured on arion-main:
+
+| Request | Before | After |
+|---|---|---|
+| SimSet 7 | 58.2 MB, 16.1 s | 724 KB, 0.048 s (0.013 s cached); 71 KB through nginx gzip |
+| SimSet 5 | 7.2 MB, 1.9 s | 1.07 MB, 0.13 s; 94 KB gzipped |
+| Polling a running SimSet | full reload every 60 s | 240-byte version check; none when finished |
 
 ## Parked
 
