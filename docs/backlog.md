@@ -16,7 +16,7 @@ None.
 | `deploy/aws` README | `deploy/aws/README.md` |
 | Scale the node fleet from the analyst's Monitor page | `GET/PUT /arion/fleet`; Monitor page, Node fleet |
 | Production `minOrgConfigs` raised from 10 to 30 (coverage of organisational variety, not precision; about 3x the runs per step). See "Notes on fragile organisations" | `deploy/aws/main-setup.sh`, deployed 2026-11-28 |
-| Create SimSet page: range of spans and layers, one SimSet per combination (all other settings identical; spans and layers fixed in each). Combinations above 160 agents are not created; the preview shows agents and database growth per step (about 28 bytes x agents^2 per org config, 210 org configs per step) | analyst `functions/structure-range.ts`, deployed 2026-11-30 |
+| Create SimSet page, tab "Spans × layers set" (the single SimSet form is unchanged in its own tab): one C1 gradient ascent SimSet per combination of spans and layers, other settings shared, named "[prefix ·] Span S · Layers L". Combinations above 160 agents are not created; the preview shows agents and database growth per step (about 28 bytes x agents^2 per org config, 210 org configs per step) | analyst `containers/sim-set/create/range`, `functions/structure-range.ts`, deployed 2026-11-30 |
 | SimConfig page: Org config tab (the associated org config's configuration, link to its page) and a Control experiment button for that org config | analyst, `sim-config/:id` |
 
 ## Planned: node features
