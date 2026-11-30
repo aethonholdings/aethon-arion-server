@@ -8,6 +8,7 @@ import { ModuleMetadata } from "@nestjs/common";
 import { simSetControllerTestData } from "../data/sim-set.controller.test.data";
 import { SimSetController } from "../../endpoints/sim-set/sim-set.controller";
 import { SimSetService } from "../../endpoints/sim-set/sim-set.service";
+import { SimSetSummaryService } from "../../endpoints/sim-set/sim-set-summary.service";
 import { OptimiserStateService } from "../../endpoints/optimiser-state/optimiser-state.service";
 
 describe("Model module: SimSetController", () => {
@@ -20,6 +21,7 @@ describe("Model module: SimSetController", () => {
         controllers: [SimSetController],
         providers: [
             SimSetService,
+            SimSetSummaryService,
             ModelService,
             { provide: OptimiserStateService, useValue: { create: jest.fn(), touch: jest.fn() } }
         ]

@@ -11,6 +11,7 @@ import { RootModule } from "../src/modules/root/root.module";
 import { SimSetService } from "../src/modules/core/endpoints/sim-set/sim-set.service";
 import { AuthService } from "../src/modules/auth/auth.service";
 import { ProgressService } from "../src/modules/core/endpoints/progress/progress.service";
+import { SimSetSummaryService } from "../src/modules/core/endpoints/sim-set/sim-set-summary.service";
 import { NodeService } from "../src/modules/core/endpoints/node/node.service";
 import { DefaultExceptionFilter } from "../src/common/filters/default-exception/default-exception.filter";
 import { APIRequestInterceptor } from "../src/common/interceptors/api-request/api-request.interceptor";
@@ -260,6 +261,66 @@ describe("Node protocol over HTTP (e2e)", () => {
         expect(types(await beat("http:i-other:1"))).toEqual([]);
         await dataSource.query("DELETE FROM node_command_delivery");
         await dataSource.query("DELETE FROM node_command");
+    });
+
+    it("serves a slim SimSet summary that matches the full SimSet, cached until its version changes", async () => {
+        const dataSource = app.get(DataSource);
+        const [{ id }] = await dataSource.query("SELECT id FROM sim_set WHERE description = 'http' ORDER BY id DESC LIMIT 1");
+        const full = await request(app.getHttpServer()).get(`/arion/sim-set/${id}`);
+        const slim = await request(app.getHttpServer()).get(`/arion/sim-set/${id}/summary`);
+        expect(slim.status).toBe(200);
+        const f = full.body.payload, s = slim.body.payload;
+        // the same SimSet, steps, design points and sim configs, with the same figures
+        expect([s.id, s.modelName, s.optimiserName, s.state, s.currentOptimiserStateId]).toEqual([f.id, f.modelName, f.optimiserName, f.state, f.currentOptimiserStateId]);
+        expect(s.optimiserParams).toEqual(f.optimiserParams);
+        expect(s.simConfigParams.seed).toEqual(f.simConfigParams.seed);
+        const flat = (x: any) =>
+            x.optimiserStates
+                .flatMap((o: any) => o.convergenceTests.map((ct: any) => ({ o: o.id, step: o.stepCount, ct: ct.id, hash: ct.configuratorParams.hash, sc: ct.simConfigs.map((c: any) => [c.id, c.orgConfigId, c.runCount, c.avgPerformance, c.state, c.orgConfig.replicate]).sort() })))
+                .sort((a: any, b: any) => a.o - b.o || a.ct - b.ct);
+        expect(flat(s)).toEqual(flat(f));
+        expect(s.optimiserStates.map((o: any) => o.optimiserData)).toEqual(f.optimiserStates.map((o: any) => o.optimiserData));
+        // without the org configs' agent tensors, so much smaller
+        const anySimConfig = s.optimiserStates[0].convergenceTests[0].simConfigs[0];
+        expect(Object.keys(anySimConfig.orgConfig).sort()).toEqual(["agentCount", "configuratorParams", "id", "replicate"]);
+        expect(JSON.stringify(s).length).toBeLessThan(JSON.stringify(f).length / 2);
+
+        // version: stable while nothing changes, and a repeat request is served from the cache
+        const service = app.get(SimSetSummaryService);
+        const v1 = (await request(app.getHttpServer()).get(`/arion/sim-set/${id}/version`)).body.payload;
+        expect(v1).toEqual({ id, state: s.state, version: s.version });
+        const before = service.stats;
+        await request(app.getHttpServer()).get(`/arion/sim-set/${id}/summary`);
+        expect(service.stats.hits).toBe(before.hits + 1);
+        expect(service.stats.builds).toBe(before.builds);
+        // a change to a sim config (e.g. a new result) changes the version and rebuilds the summary
+        const scId = anySimConfig.id;
+        await dataSource.query("UPDATE sim_config SET runCount = runCount + 1 WHERE id = ?", [scId]);
+        const v2 = (await request(app.getHttpServer()).get(`/arion/sim-set/${id}/version`)).body.payload;
+        expect(v2.version).not.toBe(v1.version);
+        const rebuilt = (await request(app.getHttpServer()).get(`/arion/sim-set/${id}/summary`)).body.payload;
+        expect(service.stats.builds).toBe(before.builds + 1);
+        const changed = rebuilt.optimiserStates.flatMap((o: any) => o.convergenceTests).flatMap((ct: any) => ct.simConfigs).find((c: any) => c.id === scId);
+        expect(changed.runCount).toBe(anySimConfig.runCount + 1);
+        await dataSource.query("UPDATE sim_config SET runCount = runCount - 1 WHERE id = ?", [scId]);
+        // unknown SimSet
+        expect((await request(app.getHttpServer()).get("/arion/sim-set/999999/summary")).status).toBe(404);
+        expect((await request(app.getHttpServer()).get("/arion/sim-set/999999/version")).status).toBe(404);
+    });
+
+    it("returns lean results by default and complete ones on request", async () => {
+        const dataSource = app.get(DataSource);
+        const [{ simConfigId }] = await dataSource.query("SELECT simConfigId FROM result ORDER BY id DESC LIMIT 1");
+        const lean = (await request(app.getHttpServer()).get(`/arion/sim-config/${simConfigId}/result`)).body.payload;
+        expect(lean.length).toBeGreaterThan(0);
+        expect(lean[0]).toEqual(jasmineLike({ simConfigId, performance: expect.any(Number), durationSec: expect.any(Number), agentCount: expect.any(Number) }));
+        expect(lean[0].configuratorParams).toBeDefined();
+        for (const heavy of ["priorityTensor", "agentStates", "plant", "board", "simConfig"]) expect(lean[0][heavy]).toBeUndefined();
+        const full = (await request(app.getHttpServer()).get(`/arion/sim-config/${simConfigId}/result`).query({ full: "true" })).body.payload;
+        expect(full.length).toBe(lean.length);
+        expect(full[0].priorityTensor).toBeDefined();
+        expect(full[0].simConfig.orgConfig).toBeDefined();
+        expect(full.map((r: any) => r.performance).sort()).toEqual(lean.map((r: any) => r.performance).sort());
     });
 });
 

@@ -176,6 +176,24 @@ of means); summary logic in `analyst/functions/summary.ts`; presentation interfa
 `C1Presentation` in c1, registry in `analyst/functions/presentation.ts`. The generic org config table (other pages)
 now uses mid-rank percentiles, none below 5 entries. Test fixture: SimSet 5 steps 0, 1 and 26.
 
+## Planned: analyst speed (2026-11-30)
+
+The SimSet page loaded `GET /sim-set/:id`: every step, design point, sim config and org config with its agent tensors
+(SimSet 5: 7.2 MB; the tensors grow with agents squared), uncompressed, every 60 s, also for finished SimSets.
+
+| Step | Change | Status |
+|---|---|---|
+| 0 Measure | Endpoint times and sizes on arion-main, slow query log, CPU credits | Open (needs the AWS connector) |
+| 1 Compress | nginx gzip for JSON, scripts and CSS (`deploy/aws/main-setup.sh`) | **done**, not deployed |
+| 2 Slim SimSet endpoint | `GET /sim-set/:id/summary`: the same shape without org config tensors, built with plain queries; the SimSet page, its org config page, clone and "run again" use it | **done**, not deployed |
+| 3 Refresh only on change | `GET /sim-set/:id/version`; the page polls the version every minute only while the SimSet runs and reloads only when it changed; finished SimSets are not polled | **done**, not deployed |
+| 4 Cache | Summaries cached by version (16 SimSets): a finished SimSet is built once | **done**, not deployed |
+| 5 Lean results | `GET /sim-config/:id/result` without agent states, priority tensors, plant, board and the sim config and org config; `?full=true` for the complete results | **done**, not deployed |
+| 6 Database | Indexes on hot paths; stored last-result time for the Monitor | Open |
+| 7 Instance | Unlimited burst or a non-burstable instance, if step 0 shows CPU limits | Open |
+
+`GET /sim-set/:id` is unchanged for other clients.
+
 ## Parked
 
 | # | Item |

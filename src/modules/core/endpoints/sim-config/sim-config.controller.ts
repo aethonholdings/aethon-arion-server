@@ -74,8 +74,9 @@ export class SimConfigController {
         isArray: true,
         description: "An array of Result objects for the specified simulation configuration"
     })
-    results(@Param("id", ParseIntPipe) id: number): Promise<ResultDTOGet[]> {
-        return this.simConfigService.findResults(id) as Promise<ResultDTOGet[]>;
+    @ApiQuery({ name: "full", required: false, type: Boolean, description: "true: complete results with tensors and their sim config and org config" })
+    results(@Param("id", ParseIntPipe) id: number, @Query("full") full?: string): Promise<ResultDTOGet[]> {
+        return this.simConfigService.findResults(id, full === "true" || full === "1") as Promise<ResultDTOGet[]>;
     }
 
     // endpoint that deletes a SimConfig by ID

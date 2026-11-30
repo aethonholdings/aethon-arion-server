@@ -160,6 +160,13 @@ server {
     server_name _;
     client_max_body_size 50m;
     root /var/www/arion;
+    # compress API responses and scripts (SimSet JSON compresses about 15x); text/html is always compressed
+    gzip on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types application/json application/javascript text/javascript text/css image/svg+xml;
     location /arion/ {
         proxy_pass http://127.0.0.1:3000;
         proxy_set_header Host $host;

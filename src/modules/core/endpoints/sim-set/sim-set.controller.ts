@@ -1,12 +1,16 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, ParseIntPipe, ValidationPipe } from "@nestjs/common";
 import { SimSetService } from "./sim-set.service";
+import { SimSetSummaryService, SimSetVersion } from "./sim-set-summary.service";
 import { ApiBody, ApiOkResponse, ApiParam, ApiTags } from "@nestjs/swagger";
 import { SimSetDTOCreate, SimSetDTOGet, SimSetQueryDTO } from "../../../../common/dto/sim-set.dto";
 
 @Controller("sim-set")
 @ApiTags("SimSet")
 export class SimSetController {
-    constructor(private simSetService: SimSetService) {}
+    constructor(
+        private simSetService: SimSetService,
+        private readonly summaryService: SimSetSummaryService
+    ) {}
 
     // endpoint that fetches an index of all SimSets
     @Get()
@@ -28,6 +32,23 @@ export class SimSetController {
     @ApiOkResponse({ type: SimSetDTOCreate, description: "The details of the simulation set" })
     view(@Param("id", ParseIntPipe) id: number): Promise<SimSetDTOCreate> {
         return this.simSetService.findOne(id) as Promise<SimSetDTOCreate>;
+    }
+
+    // endpoint that returns a SimSet's steps, design points and sim configs without the org configs' agent tensors
+    // (the analyst's SimSet page); cached until the SimSet changes
+    @Get(":id/summary")
+    @ApiParam({ name: "id", type: Number, description: "The unique identifier of the simulation set", example: 1 })
+    @ApiOkResponse({ description: "The SimSet in the shape of GET /sim-set/:id, org configs reduced to id, replicate and agent count, plus its version" })
+    summary(@Param("id", ParseIntPipe) id: number): Promise<any> {
+        return this.summaryService.summary(id);
+    }
+
+    // endpoint that returns a stamp that changes whenever the SimSet's data changes, for cheap polling
+    @Get(":id/version")
+    @ApiParam({ name: "id", type: Number, description: "The unique identifier of the simulation set", example: 1 })
+    @ApiOkResponse({ description: "{ id, state, version }" })
+    version(@Param("id", ParseIntPipe) id: number): Promise<SimSetVersion> {
+        return this.summaryService.version(id);
     }
 
     // endpoint that generates a new SimSet

@@ -192,7 +192,39 @@ export class SimConfigService {
         });
     }
 
-    findResults(id: number): Promise<ResultDTO[]> {
+    /**
+     * The results of a sim config. By default without the bulky fields (agent states, priority tensors, plant, board)
+     * and without the sim config and org config they belong to: the analyst's histogram, pivot and result table need
+     * only the run's figures. `full` returns the complete results with those relations.
+     */
+    findResults(id: number, full: boolean = false): Promise<ResultDTO[]> {
+        if (!full) {
+            return this.dataSource.getRepository(Result).find({
+                select: {
+                    id: true,
+                    simConfigId: true,
+                    orgConfigId: true,
+                    runCount: true,
+                    nodeId: true,
+                    runId: true,
+                    late: true,
+                    start: true,
+                    end: true,
+                    durationSec: true,
+                    clockTick: true,
+                    reporting: true,
+                    priorityIntensity: true,
+                    performance: true,
+                    agentCount: true,
+                    modelName: true,
+                    configuratorName: true,
+                    configuratorParams: true
+                } as any,
+                where: { simConfigId: id },
+                order: { id: "ASC" },
+                loadEagerRelations: false
+            }) as unknown as Promise<ResultDTO[]>;
+        }
         return this.dataSource
             .getRepository(Result)
             .find({

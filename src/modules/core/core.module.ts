@@ -25,6 +25,7 @@ import { FleetService } from "./endpoints/fleet/fleet.service";
 import { NodeController } from "./endpoints/node/node.controller";
 import { NodeService } from "./endpoints/node/node.service";
 import { NodeCommandService } from "./endpoints/node/node-command.service";
+import { SimSetSummaryService } from "./endpoints/sim-set/sim-set-summary.service";
 
 @Module({
     imports: [AuthModule],
@@ -49,7 +50,8 @@ import { NodeCommandService } from "./endpoints/node/node-command.service";
         ProgressService,
         FleetService,
         NodeService,
-        NodeCommandService
+        NodeCommandService,
+        SimSetSummaryService
     ]
 })
 export class CoreModule {}
