@@ -35,6 +35,7 @@ export type ServerEnvironment = {
         autoScalingGroup: string; // AWS Auto Scaling group of the node fleet, resized from the analyst's Monitor page
         region: string;
         idleStopMinutes?: number; // scale the fleet to 0 after this long with no work and no runs in flight (default 15; 0 disables)
+        noResultStopMinutes?: number; // scale a running fleet to 0 after this long with no result and no process simulating (default 20; 0 disables)
     };
     auth?: {
         nodes?: "required" | "off"; // "off" admits nodes without a key, for switching existing nodes over (default "required")

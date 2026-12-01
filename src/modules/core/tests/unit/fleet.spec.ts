@@ -45,9 +45,18 @@ function fakeAws(group: { desired: number; min: number; max: number; instances?:
     };
     return { autoScaling, ec2, updates, group };
 }
-/** A fake database answering the idle check's two counts (active SimSets, runs in flight). */
-function fakeDb(counts: { simSets: number; runs: number } = { simSets: 0, runs: 0 }): any {
-    return { query: async (sql: string) => [{ n: sql.includes("sim_set") ? counts.simSets : counts.runs }] };
+/**
+ * A fake database answering the idle check's two counts (active SimSets, runs in flight) and the no-results check
+ * (seconds since the last result, processes simulating).
+ */
+function fakeDb(counts: { simSets: number; runs: number; lastResultAge?: number | null; simulating?: number } = { simSets: 0, runs: 0 }): any {
+    return {
+        query: async (sql: string) => {
+            if (sql.includes("MAX(completedAt)")) return [{ age: counts.lastResultAge ?? null }];
+            if (sql.includes("node_process")) return [{ n: counts.simulating ?? 0 }];
+            return [{ n: sql.includes("sim_set") ? counts.simSets : counts.runs }];
+        }
+    };
 }
 const member = (id: string, state: string) => ({ InstanceId: id, InstanceType: "c7g.xlarge", LifecycleState: state, AvailabilityZone: "eu-west-2a" });
 
@@ -116,7 +125,16 @@ describe("FleetService", () => {
         const t0 = new Date("2026-11-28T12:00:00Z");
         const at = (minutes: number) => new Date(t0.getTime() + minutes * 60000);
         expect(await service.checkIdle(t0)).toBe(false); // idle from now
-        expect((await service.get()).autoStop).toEqual({ idleStopMinutes: 15, idleSince: t0.toISOString(), stopsAt: at(15).toISOString(), lastStoppedAt: null });
+        expect((await service.get()).autoStop).toEqual({
+            idleStopMinutes: 15,
+            idleSince: t0.toISOString(),
+            stopsAt: at(15).toISOString(),
+            lastStoppedAt: null,
+            lastStopReason: null,
+            noResultStopMinutes: 20,
+            lastResultAt: null,
+            noResultStopsAt: null // no instance
+        });
         // work appears: the countdown is reset
         counts.runs = 2;
         expect(await service.checkIdle(at(10))).toBe(false);
@@ -141,5 +159,44 @@ describe("FleetService", () => {
         expect(await service.checkIdle(at(300))).toBe(false);
         expect(await service.checkIdle(at(400))).toBe(false);
         expect((await service.get()).autoStop?.idleStopMinutes).toBe(0);
+    });
+
+    it("stops a running fleet that has had no results for the delay while no process simulates, after a launch grace", async () => {
+        // the instances launched at 10:00 (fake EC2); a SimSet is running, so the idle stop does not apply
+        const counts = { simSets: 1, runs: 5, lastResultAge: null as number | null, simulating: 0 };
+        const service = new FleetService(fakeDb(counts));
+        const aws = fakeAws({ desired: 2, min: 0, max: 8, instances: [member("i-1", "InService"), member("i-2", "InService")] });
+        service.setClients(aws.autoScaling, aws.ec2, "arion-nodes");
+        service.setNoResultStopMinutes(20);
+        const launched = new Date("2026-11-28T10:00:00Z");
+        const at = (minutes: number) => new Date(launched.getTime() + minutes * 60000);
+        // within the launch grace: never stopped, whatever the results
+        expect(await service.checkIdle(at(19))).toBe(false);
+        expect((await service.get()).autoStop?.noResultStopsAt).toBe(at(20).toISOString());
+        // a result 5 minutes ago: working
+        counts.lastResultAge = 300;
+        expect(await service.checkIdle(at(40))).toBe(false);
+        expect((await service.get()).autoStop).toEqual(
+            expect.objectContaining({ lastResultAt: at(35).toISOString(), noResultStopsAt: at(55).toISOString(), noResultStopMinutes: 20 })
+        );
+        // 25 minutes without results but a process simulating (a long run): kept
+        counts.lastResultAge = 1500;
+        counts.simulating = 1;
+        expect(await service.checkIdle(at(60))).toBe(false);
+        expect((await service.get()).autoStop?.noResultStopsAt).toBeNull();
+        expect(aws.group.desired).toBe(2);
+        // nothing simulating: stopped
+        counts.simulating = 0;
+        expect(await service.checkIdle(at(61))).toBe(true);
+        expect(aws.group.desired).toBe(0);
+        expect((await service.get()).autoStop).toEqual(expect.objectContaining({ lastStoppedAt: at(61).toISOString(), lastStopReason: "no-results" }));
+        // at 0: nothing more to do
+        expect(await service.checkIdle(at(90))).toBe(false);
+        expect(aws.updates.length).toBe(1);
+        // off when noResultStopMinutes is 0
+        aws.group.desired = 2;
+        service.setNoResultStopMinutes(0);
+        expect(await service.checkIdle(at(200))).toBe(false);
+        expect(aws.group.desired).toBe(2);
     });
 });

@@ -1,4 +1,4 @@
-import { estimateDesignPoints } from "../../endpoints/progress/progress.service";
+import { outlookFrom, estimateDesignPoints } from "../../endpoints/progress/progress.service";
 
 const limits = { minOrgConfigs: 30, minSimRuns: 10, maxOrgConfigs: 200, maxSimRuns: 1000 };
 const row = (ct: number, converged: boolean, orgConfigCount: number, runs: number, convergedRuns: number | null = null) => ({
@@ -25,5 +25,26 @@ describe("estimateDesignPoints (step progress)", () => {
         expect(partly.fraction).toBeCloseTo(150 / 360, 6);
         expect(over.fraction).toBe(0.99);
         expect(over.worst).toBe(200 * 1000 - 5000);
+    });
+});
+
+describe("outlookFrom", () => {
+    it("divides the current steps' work by the measured rate, and reports the per-instance and best rates", () => {
+        expect(outlookFrom(152090, { results: 2460, instances: 4, windowMinutes: 15 }, { results: 10800, instances: 8 })).toEqual({
+            remainingRuns: 152090,
+            windowMinutes: 15,
+            resultsPerMinute: 164,
+            instances: 4,
+            resultsPerInstanceMinute: 41,
+            minutesAtCurrentRate: 927, // 152,090 / 164
+            bestResultsPerMinute: 720,
+            bestInstances: 8
+        });
+    });
+
+    it("has no time to finish without results, and no best rate without history", () => {
+        const o = outlookFrom(1000, { results: 0, instances: 0, windowMinutes: 15 }, null);
+        expect([o.resultsPerMinute, o.resultsPerInstanceMinute, o.minutesAtCurrentRate, o.bestResultsPerMinute, o.bestInstances]).toEqual([0, null, null, null, null]);
+        expect(outlookFrom(0, { results: 30, instances: 1, windowMinutes: 15 }, null).minutesAtCurrentRate).toBeNull();
     });
 });

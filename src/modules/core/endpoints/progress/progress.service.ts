@@ -62,8 +62,31 @@ export function estimateDesignPoints(
     });
 }
 
-/** Finish times (minutes) the Monitor suggests fleet sizes for. */
-export const FINISH_TARGETS_MINUTES = [30, 60, 120, 240];
+/** Minutes over which the Monitor's outlook measures the result rate. */
+export const OUTLOOK_WINDOW_MINUTES = 15;
+
+/**
+ * The outlook from the current steps' remaining work and the measured result rate: minutes to finish at that rate,
+ * and the per-instance rate (the analyst scales it to the fleet maximum).
+ */
+export function outlookFrom(
+    remainingRuns: number,
+    rate: { results: number; instances: number; windowMinutes: number },
+    best: { results: number; instances: number } | null
+): ProgressOutlookDTO {
+    const perMinute = rate.windowMinutes > 0 ? rate.results / rate.windowMinutes : 0;
+    const round1 = (v: number) => Math.round(v * 10) / 10;
+    return {
+        remainingRuns,
+        windowMinutes: rate.windowMinutes,
+        resultsPerMinute: round1(perMinute),
+        instances: rate.instances,
+        resultsPerInstanceMinute: rate.instances > 0 ? round1(perMinute / rate.instances) : null,
+        minutesAtCurrentRate: perMinute > 0 && remainingRuns > 0 ? Math.max(1, Math.round(remainingRuns / perMinute)) : null,
+        bestResultsPerMinute: best && best.results > 0 ? round1(best.results / rate.windowMinutes) : null,
+        bestInstances: best && best.results > 0 ? best.instances : null
+    };
+}
 
 /** A read-only snapshot of the work in progress: nodes, throughput and SimSet convergence, for monitoring. */
 @Injectable()
@@ -79,7 +102,7 @@ export class ProgressService {
     async get(): Promise<ProgressDTO> {
         const w = ACTIVITY_WINDOW_MINUTES;
         const q = (sql: string, params: any[] = []) => this.dataSource.query(sql, params);
-        const [[activity], [hour], [inFlight], instances, nodes, simSets, processRows] = await Promise.all([
+        const [[activity], [hour], [inFlight], instances, nodes, simSets, processRows, [last]] = await Promise.all([
             q(
                 `SELECT SUM(dispatchedAt > NOW() - INTERVAL ? MINUTE) AS dispatched,
                         SUM(completedAt > NOW() - INTERVAL ? MINUTE) AS results,
@@ -118,7 +141,8 @@ export class ProgressService {
             q(
                 `SELECT *, TIMESTAMPDIFF(SECOND, lastHeartbeatAt, NOW()) AS age FROM node_process
                  WHERE lastHeartbeatAt > NOW() - INTERVAL 1 HOUR ORDER BY instance, id`
-            )
+            ),
+            q(`SELECT MAX(completedAt) AS at FROM run`)
         ]);
         const processes: ProgressProcessDTO[] = processRows.map((p: any) => ({
             id: p.id,
@@ -178,8 +202,8 @@ export class ProgressService {
         }));
 
         const results = num(activity?.results);
-        const outlook = await this.outlook(averageRunMs, processes);
         const stepProgress = await this.stepProgress(simSets);
+        const outlook = await this.outlook(simSets, stepProgress);
         return {
             generatedAt: new Date().toISOString(),
             activity: {
@@ -191,7 +215,8 @@ export class ProgressService {
                 resultsLastHour: num(hour?.n),
                 inFlightRuns: num(inFlight?.n),
                 activeInstances: instances.reduce((sum: number, row: any) => sum + num(row.instances), 0),
-                averageRunMs
+                averageRunMs,
+                lastResultAt: iso(last?.at)
             },
             nodes: nodeRows,
             processes,
@@ -306,55 +331,35 @@ export class ProgressService {
         return result;
     }
 
-    /** The known outstanding work and the fleet sizes that would finish it in the FINISH_TARGETS_MINUTES. */
-    async outlook(averageRunMs: number | null, processes: ProgressProcessDTO[]): Promise<ProgressOutlookDTO> {
+    /**
+     * The current steps' remaining work (the sum the SimSet pages show; later steps are not known yet) and the result
+     * rate over the last OUTLOOK_WINDOW_MINUTES, with the instances that produced it and the best such rate of the
+     * last day (the analyst caps its full-fleet estimate there when that rate came from at least as many instances).
+     */
+    async outlook(simSets: any[], stepProgress: Map<number, StepProgressDTO>): Promise<ProgressOutlookDTO> {
+        const w = OUTLOOK_WINDOW_MINUTES;
+        const remainingRuns = simSets
+            .filter((s: any) => s.state !== States.COMPLETED && s.state !== States.FAILED)
+            .reduce((sum: number, s: any) => sum + (stepProgress.get(num(s.id))?.remainingRuns ?? 0), 0);
         const q = (sql: string, params: any[] = []) => this.dataSource.query(sql, params);
-        // runs a converged simConfig needed, over the last day's convergence (falls back to minSimRuns)
-        const [[typical], [due], [missing]] = await Promise.all([
-            q(`SELECT AVG(runCount) AS n FROM sim_config WHERE converged = 1 AND end > NOW() - INTERVAL 1 DAY`),
-            // unconverged simConfigs of steps still running: the runs they still need, at least one each
+        // fleet instance = "<machine id>:<instance>" (node ids are "<machine id>:<instance>:<process index>")
+        const [[rate], [best]] = await Promise.all([
             q(
-                `SELECT COUNT(*) AS configs, SUM(t.runCount) AS runs FROM (
-                     SELECT DISTINCT sc.id, sc.runCount FROM sim_config sc
-                     JOIN optimiser_state_convergence_tests_convergence_test l ON l.convergenceTestId = sc.convergenceTestId
-                     JOIN optimiser_state o ON o.id = l.optimiserStateId JOIN sim_set s ON s.id = o.simSetId
-                     WHERE sc.converged = 0 AND sc.state <> ? AND o.status NOT IN (?, ?) AND s.state NOT IN (?, ?)) t`,
-                [States.FAILED, States.COMPLETED, States.FAILED, States.COMPLETED, States.FAILED]
+                `SELECT COUNT(*) AS results, COUNT(DISTINCT SUBSTRING_INDEX(nodeId, ':', 2)) AS instances
+                 FROM run WHERE completedAt > NOW() - INTERVAL ? MINUTE`,
+                [w]
             ),
-            // org configs the unconverged convergence tests of running steps have still to create
             q(
-                `SELECT SUM(GREATEST(0, GREATEST(?, COALESCE(t.requiredOrgConfigs, 0)) - t.orgConfigCount)) AS n FROM (
-                     SELECT DISTINCT ct.id, ct.orgConfigCount, ct.requiredOrgConfigs FROM convergence_test ct
-                     JOIN optimiser_state_convergence_tests_convergence_test l ON l.convergenceTestId = ct.id
-                     JOIN optimiser_state o ON o.id = l.optimiserStateId JOIN sim_set s ON s.id = o.simSetId
-                     WHERE ct.converged = 0 AND ct.state <> ? AND o.status NOT IN (?, ?) AND s.state NOT IN (?, ?)) t`,
-                [this._minOrgConfigs, States.FAILED, States.COMPLETED, States.FAILED, States.COMPLETED, States.FAILED]
+                `SELECT FLOOR(UNIX_TIMESTAMP(completedAt) / ?) AS slot, COUNT(*) AS results,
+                        COUNT(DISTINCT SUBSTRING_INDEX(nodeId, ':', 2)) AS instances
+                 FROM run WHERE completedAt > NOW() - INTERVAL 1 DAY GROUP BY slot ORDER BY results DESC LIMIT 1`,
+                [w * 60]
             )
         ]);
-        const perConfig = Math.max(this._minSimRuns, Math.round(num(typical?.n)) || this._minSimRuns);
-        const configs = num(due?.configs);
-        // each unconverged simConfig: its typical total less the runs it has, at least one
-        const runsDue = configs > 0 ? Math.max(configs, configs * perConfig - num(due?.runs)) : 0;
-        const remainingRuns = Math.round(runsDue + num(missing?.n) * perConfig);
-        // processes per fleet instance: the most heard from on one EC2 instance in the last hour
-        const perInstance = new Map<string, number>();
-        for (const p of processes) if (p.instance?.startsWith("i-") && !p.silent) perInstance.set(p.instance, (perInstance.get(p.instance) ?? 0) + 1);
-        const processesPerInstance = Math.max(0, ...perInstance.values()) || 4;
-        const workingProcesses = processes.filter((p) => !p.silent).length;
-        const workMs = averageRunMs !== null ? remainingRuns * averageRunMs : null;
-        return {
+        return outlookFrom(
             remainingRuns,
-            typicalRunsPerSimConfig: perConfig,
-            processesPerInstance,
-            averageRunMs,
-            minutesAtCurrentRate: workMs !== null && workingProcesses > 0 ? Math.round(workMs / workingProcesses / 60000) : null,
-            suggestions:
-                workMs !== null && remainingRuns > 0
-                    ? FINISH_TARGETS_MINUTES.map((finishMinutes) => ({
-                          finishMinutes,
-                          instances: Math.max(1, Math.ceil(workMs / (finishMinutes * 60000 * processesPerInstance)))
-                      }))
-                    : []
-        };
+            { results: num(rate?.results), instances: num(rate?.instances), windowMinutes: w },
+            best ? { results: num(best.results), instances: num(best.instances) } : null
+        );
     }
 }

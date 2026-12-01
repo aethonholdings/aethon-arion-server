@@ -22,6 +22,7 @@ export class ProgressActivityDTO {
     @ApiProperty({ description: "Runs dispatched in the last 30 minutes with no result or failure yet" }) inFlightRuns: number;
     @ApiProperty({ description: "Distinct node processes that took a run within the window" }) activeInstances: number;
     @ApiPropertyOptional({ description: "Average run time of the processes heard from in the last hour (ms)" }) averageRunMs: number | null;
+    @ApiPropertyOptional({ description: "When the last result was recorded, or null" }) lastResultAt: string | null;
 }
 
 export class ProgressProcessDTO {
@@ -97,24 +98,19 @@ export class ProgressSimSetDTO {
     @ApiPropertyOptional({ type: StepProgressDTO, description: "Estimated progress of the current step" }) stepProgress: StepProgressDTO | null;
 }
 
-export class ProgressSuggestionDTO {
-    @ApiProperty({ description: "Target time to finish the known work (minutes)" }) finishMinutes: number;
-    @ApiProperty({ description: "Instances needed to finish it in that time (not capped by the fleet maximum)" }) instances: number;
-}
-
 /**
- * The work outstanding and fleet sizes that would finish it in a given time (node plan step 3.3). The work is what is
- * known now: the runs still due for unconverged simulation configurations of running steps, and for org configs a
- * convergence test still has to create. Later optimiser steps are not included, so this is a lower bound.
+ * The outlook for the work in hand. The work is the current steps' estimated remaining runs (the figure the SimSet pages
+ * show); later optimiser steps are not known yet, so this is a lower bound. Rates are measured from results recorded.
  */
 export class ProgressOutlookDTO {
-    @ApiProperty({ description: "Runs still due (estimate)" }) remainingRuns: number;
-    @ApiProperty({ description: "Runs a simulation configuration typically needs to converge (this server's data)" }) typicalRunsPerSimConfig: number;
-    @ApiProperty({ description: "Node processes per fleet instance (from heartbeats; 4 when unknown)" }) processesPerInstance: number;
-    @ApiPropertyOptional({ description: "Average run time used (ms), or null when unknown" }) averageRunMs: number | null;
-    @ApiPropertyOptional({ description: "Minutes the work takes with the processes running now, or null" }) minutesAtCurrentRate: number | null;
-    @ApiProperty({ type: ProgressSuggestionDTO, isArray: true, description: "Empty when the run time is unknown or there is no work" })
-    suggestions: ProgressSuggestionDTO[];
+    @ApiProperty({ description: "Estimated runs the current steps still need" }) remainingRuns: number;
+    @ApiProperty({ description: "Minutes over which the rate is measured" }) windowMinutes: number;
+    @ApiProperty({ description: "Results recorded per minute over the window" }) resultsPerMinute: number;
+    @ApiProperty({ description: "Fleet instances (machine:instance) that posted results in the window" }) instances: number;
+    @ApiPropertyOptional({ description: "Results per minute per instance, or null when none posted" }) resultsPerInstanceMinute: number | null;
+    @ApiPropertyOptional({ description: "Minutes to finish the current steps at the measured rate, or null" }) minutesAtCurrentRate: number | null;
+    @ApiPropertyOptional({ description: "Best results per minute over any window of the last day, or null" }) bestResultsPerMinute: number | null;
+    @ApiPropertyOptional({ description: "Instances that produced the best rate, or null" }) bestInstances: number | null;
 }
 
 export class ProgressDTO {

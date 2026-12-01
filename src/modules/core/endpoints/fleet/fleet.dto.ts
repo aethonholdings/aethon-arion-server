@@ -27,12 +27,18 @@ export class FleetCountsDTO {
     @ApiProperty({ description: "Instances on their way to taking work: target minus running, at least 0" }) pending: number;
 }
 
-/** Idle auto-stop (node plan step 3.2): the fleet is scaled to 0 after `idleStopMinutes` without work. */
+/** Auto-stop: the fleet is scaled to 0 after `idleStopMinutes` without work (node plan step 3.2), or `noResultStopMinutes` without results. */
 export class FleetAutoStopDTO {
     @ApiProperty({ description: "Minutes without work before the fleet is stopped; 0 when auto-stop is off" }) idleStopMinutes: number;
     @ApiPropertyOptional({ description: "Since when there has been no work and no run in flight, or null" }) idleSince: string | null;
     @ApiPropertyOptional({ description: "When the fleet will be stopped unless work appears, or null" }) stopsAt: string | null;
     @ApiPropertyOptional({ description: "When auto-stop last stopped the fleet, or null" }) lastStoppedAt: string | null;
+    @ApiPropertyOptional({ enum: ["idle", "no-results"], description: "Why auto-stop last stopped the fleet, or null" }) lastStopReason: "idle" | "no-results" | null;
+    @ApiProperty({ description: "Minutes without results (and no process simulating) before a running fleet is stopped; 0 when off" })
+    noResultStopMinutes: number;
+    @ApiPropertyOptional({ description: "When the last result arrived (as of the last minute check), or null" }) lastResultAt: string | null;
+    @ApiPropertyOptional({ description: "When the no-results stop would act if nothing arrives, or null (fleet at 0, a process simulating, or off)" })
+    noResultStopsAt: string | null;
 }
 
 export class FleetDTO {

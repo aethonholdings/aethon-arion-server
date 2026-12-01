@@ -10,7 +10,6 @@ import { NodeProcess, Result } from "aethon-arion-db";
 import { RootModule } from "../src/modules/root/root.module";
 import { SimSetService } from "../src/modules/core/endpoints/sim-set/sim-set.service";
 import { AuthService } from "../src/modules/auth/auth.service";
-import { ProgressService } from "../src/modules/core/endpoints/progress/progress.service";
 import { SimSetSummaryService } from "../src/modules/core/endpoints/sim-set/sim-set-summary.service";
 import { NodeService } from "../src/modules/core/endpoints/node/node.service";
 import { DefaultExceptionFilter } from "../src/common/filters/default-exception/default-exception.filter";
@@ -143,18 +142,17 @@ describe("Node protocol over HTTP (e2e)", () => {
         expect(simSet.results).toBeGreaterThanOrEqual(1);
         expect(simSet.convergedSimConfigs + simSet.runningSimConfigs + simSet.failedSimConfigs).toBeLessThanOrEqual(simSet.simConfigs);
         expect(new Date(simSet.lastResultAt).getTime()).toBeGreaterThan(Date.now() - 10 * 60000);
-        // the outlook: the running SimSet still has work; with a known run time, sizes for each finish target
+        // the outlook: the current steps' remaining work (the sum of the step estimates) and the measured rate
         const outlook = progress.outlook;
-        expect(outlook.remainingRuns).toBeGreaterThan(0);
-        expect(outlook.typicalRunsPerSimConfig).toBeGreaterThanOrEqual(3);
-        expect(outlook.processesPerInstance).toBeGreaterThanOrEqual(1);
-        const service = app.get(ProgressService);
-        const sized = await service.outlook(60000, []);
-        expect(sized.suggestions.map((x: any) => x.finishMinutes)).toEqual([30, 60, 120, 240]);
-        // instances = ceil(runs x run time / (finish time x 4 processes per instance)), at least 1
-        const expected = (minutes: number) => Math.max(1, Math.ceil((sized.remainingRuns * 60000) / (minutes * 60000 * 4)));
-        expect(sized.suggestions.map((x: any) => x.instances)).toEqual([30, 60, 120, 240].map(expected));
-        expect((await service.outlook(null, [])).suggestions).toEqual([]);
+        const unfinished = progress.simSets.filter((s: any) => s.state !== "completed" && s.state !== "failed");
+        expect(outlook.remainingRuns).toBe(unfinished.reduce((a: number, s: any) => a + (s.stepProgress?.remainingRuns ?? 0), 0));
+        expect(outlook.windowMinutes).toBe(15);
+        expect(outlook.instances).toBeGreaterThanOrEqual(1);
+        expect(outlook.resultsPerMinute).toBeGreaterThan(0);
+        expect(outlook.resultsPerInstanceMinute).toBeCloseTo(outlook.resultsPerMinute / outlook.instances, 1);
+        expect(outlook.bestResultsPerMinute).toBeGreaterThanOrEqual(outlook.resultsPerMinute);
+        expect(outlook.bestInstances).toBeGreaterThanOrEqual(1);
+        expect(new Date(progress.activity.lastResultAt).getTime()).toBeGreaterThan(Date.now() - 10 * 60000);
 
         // step progress: the running SimSet's current step, estimated from its design points
         const sp = simSet.stepProgress;

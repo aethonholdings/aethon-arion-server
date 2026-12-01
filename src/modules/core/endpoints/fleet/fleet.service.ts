@@ -19,8 +19,9 @@ export const NODE_READY_TAG = "arion:node-ready";
 export const IDLE_CHECK_MS = 60000;
 
 /**
- * The node fleet: an AWS Auto Scaling group whose size the analyst can set (env `fleet`), and that is stopped when it
- * has had nothing to do for `fleet.idleStopMinutes` (node plan step 3.2).
+ * The node fleet: an AWS Auto Scaling group whose size the analyst can set (env `fleet`). It is stopped when it has had
+ * nothing to do for `fleet.idleStopMinutes` (node plan step 3.2), and when it is running but no result has arrived for
+ * `fleet.noResultStopMinutes` while no node process is simulating (broken or stuck nodes).
  */
 @Injectable()
 export class FleetService implements OnModuleInit, OnModuleDestroy {
@@ -29,6 +30,11 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
     private _autoScaling: Client | null;
     private _ec2: Client | null;
     private _idleStopMinutes: number;
+    private _noResultStopMinutes: number;
+    /** From the last check: when the last result arrived, and whether any process was simulating. */
+    private _lastResultAt: Date | null = null;
+    private _simulating: boolean = false;
+    private _lastStopReason: "idle" | "no-results" | null = null;
     private _idleSince: Date | null = null;
     private _lastStoppedAt: Date | null = null;
     private _timer: NodeJS.Timeout | null = null;
@@ -36,6 +42,7 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
     constructor(private dataSource: DataSource) {
         const fleet = environment().fleet;
         this._idleStopMinutes = fleet?.idleStopMinutes ?? 15;
+        this._noResultStopMinutes = fleet?.noResultStopMinutes ?? 20;
         this._group = fleet?.autoScalingGroup ?? null;
         // credentials come from the instance role (no keys are stored)
         this._autoScaling = this._group ? new AutoScalingClient({ region: fleet?.region }) : null;
@@ -43,7 +50,7 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
     }
 
     onModuleInit(): void {
-        if (!this._group || this._idleStopMinutes <= 0) return;
+        if (!this._group || (this._idleStopMinutes <= 0 && this._noResultStopMinutes <= 0)) return;
         this._timer = setInterval(() => void this.checkIdle().catch((error) => this._logger.warn(`Idle check failed: ${error?.message ?? error}`)), IDLE_CHECK_MS);
         this._timer.unref?.();
     }
@@ -55,6 +62,11 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
     /** Sets the auto-stop delay (tests). */
     setIdleStopMinutes(minutes: number): void {
         this._idleStopMinutes = minutes;
+    }
+
+    /** Sets the no-results auto-stop delay (tests). */
+    setNoResultStopMinutes(minutes: number): void {
+        this._noResultStopMinutes = minutes;
     }
 
     /**
@@ -74,7 +86,9 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
      * that has lasted `idleStopMinutes`. Returns true when it stopped the fleet.
      */
     async checkIdle(now: Date = new Date()): Promise<boolean> {
-        if (!this._group || this._idleStopMinutes <= 0) return false;
+        if (!this._group) return false;
+        if (await this.checkNoResults(now)) return true;
+        if (this._idleStopMinutes <= 0) return false;
         if (!(await this.idle())) {
             this._idleSince = null;
             return false;
@@ -86,17 +100,72 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
         this._logger.log(`No work for ${this._idleStopMinutes} minutes: stopping the fleet (${fleet.desired} instances)`);
         await this.scale(0);
         this._lastStoppedAt = now;
+        this._lastStopReason = "idle";
         this._idleSince = null;
         return true;
     }
 
-    private _autoStop(): FleetAutoStopDTO {
+    /** Seconds since the last result (null when there is none) and whether a process is simulating now. */
+    async activity(): Promise<{ lastResultAgeSeconds: number | null; simulating: boolean }> {
+        const [[last], [simulating]] = await Promise.all([
+            this.dataSource.query(`SELECT TIMESTAMPDIFF(SECOND, MAX(completedAt), NOW()) AS age FROM run`),
+            this.dataSource.query(
+                `SELECT COUNT(*) AS n FROM node_process WHERE state = 'simulating' AND lastHeartbeatAt > NOW() - INTERVAL 60 SECOND`
+            )
+        ]);
+        const age = last?.age;
+        return { lastResultAgeSeconds: age === null || age === undefined ? null : Number(age), simulating: Number(simulating?.n ?? 0) > 0 };
+    }
+
+    /**
+     * The no-results auto-stop (part of the minute check): stops the fleet when it has instances, none of them launched
+     * in the last `noResultStopMinutes` (time to build and start), no result has arrived for that long, and no process
+     * is simulating (a long run in progress is not a stall). Returns true when it stopped the fleet.
+     */
+    async checkNoResults(now: Date = new Date()): Promise<boolean> {
+        if (!this._group || this._noResultStopMinutes <= 0) return false;
+        const { lastResultAgeSeconds, simulating } = await this.activity();
+        this._lastResultAt = lastResultAgeSeconds === null ? null : new Date(now.getTime() - lastResultAgeSeconds * 1000);
+        this._simulating = simulating;
+        const limitMs = this._noResultStopMinutes * 60000;
+        if (simulating || (lastResultAgeSeconds !== null && lastResultAgeSeconds * 1000 < limitMs)) return false;
+        const fleet = await this.get();
+        if (!fleet.enabled || (fleet.desired ?? 0) === 0) return false;
+        const oldest = FleetService.oldestLaunch(fleet.instances ?? []);
+        if (oldest === null || now.getTime() - oldest.getTime() < limitMs) return false;
+        this._logger.warn(`No results for ${this._noResultStopMinutes} minutes and no process simulating: stopping the fleet (${fleet.desired} instances)`);
+        await this.scale(0);
+        this._lastStoppedAt = now;
+        this._lastStopReason = "no-results";
+        this._idleSince = null;
+        return true;
+    }
+
+    /** Launch time of the longest-running instance that is not stopping, or null. */
+    static oldestLaunch(instances: FleetInstanceDTO[]): Date | null {
+        const times = instances.filter((i) => i.phase !== "stopping" && i.launchTime).map((i) => new Date(i.launchTime as string).getTime());
+        return times.length > 0 ? new Date(Math.min(...times)) : null;
+    }
+
+    private _autoStop(instances: FleetInstanceDTO[], desired: number): FleetAutoStopDTO {
         const enabled = this._idleStopMinutes > 0;
+        const noResults = this._noResultStopMinutes;
+        // when the no-results stop would act: the later of the last result and the oldest launch, plus the delay
+        let noResultStopsAt: string | null = null;
+        const oldest = FleetService.oldestLaunch(instances);
+        if (noResults > 0 && desired > 0 && !this._simulating && oldest) {
+            const from = Math.max(oldest.getTime(), this._lastResultAt?.getTime() ?? 0);
+            noResultStopsAt = new Date(from + noResults * 60000).toISOString();
+        }
         return {
             idleStopMinutes: enabled ? this._idleStopMinutes : 0,
             idleSince: enabled && this._idleSince ? this._idleSince.toISOString() : null,
             stopsAt: enabled && this._idleSince ? new Date(this._idleSince.getTime() + this._idleStopMinutes * 60000).toISOString() : null,
-            lastStoppedAt: this._lastStoppedAt ? this._lastStoppedAt.toISOString() : null
+            lastStoppedAt: this._lastStoppedAt ? this._lastStoppedAt.toISOString() : null,
+            lastStopReason: this._lastStopReason,
+            noResultStopMinutes: noResults > 0 ? noResults : 0,
+            lastResultAt: this._lastResultAt ? this._lastResultAt.toISOString() : null,
+            noResultStopsAt
         };
     }
 
@@ -154,7 +223,7 @@ export class FleetService implements OnModuleInit, OnModuleDestroy {
             counts,
             instances,
             lastError: counts.pending > 0 ? await this._lastLaunchError() : null,
-            autoStop: this._autoStop()
+            autoStop: this._autoStop(instances, desired)
         };
     }
 
