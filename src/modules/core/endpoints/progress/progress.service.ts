@@ -62,6 +62,9 @@ export function estimateDesignPoints(
     });
 }
 
+/** How long a progress snapshot is reused (the Monitor polls every 10 s; the SimSet list too). */
+export const PROGRESS_CACHE_MS = 5000;
+
 /** Minutes over which the Monitor's outlook measures the result rate. */
 export const OUTLOOK_WINDOW_MINUTES = 15;
 
@@ -97,17 +100,45 @@ export class ProgressService {
     private _maxOrgConfigs: number = environment().options.maxOrgConfigs ?? 200;
     private _maxSimRuns: number = environment().options.maxSimRuns ?? 1000;
 
+    /** The last snapshot and the one being built: callers within PROGRESS_CACHE_MS share one, concurrent callers one build. */
+    private _cached: { at: number; value: ProgressDTO } | null = null;
+    private _building: Promise<ProgressDTO> | null = null;
+    private _cacheMs: number = PROGRESS_CACHE_MS;
+    /** Best result rate seen (results and instances per OUTLOOK_WINDOW_MINUTES window), by time seen, over the last day. */
+    private _rates: { at: number; results: number; instances: number }[] = [];
+
     constructor(private dataSource: DataSource) {}
 
-    async get(): Promise<ProgressDTO> {
+    /** The progress snapshot, at most PROGRESS_CACHE_MS old; one database build at a time however many pages poll. */
+    async get(now: number = Date.now()): Promise<ProgressDTO> {
+        if (this._cached && now - this._cached.at < this._cacheMs) return this._cached.value;
+        if (!this._building) {
+            this._building = this.build()
+                .then((value) => {
+                    this._cached = { at: Date.now(), value };
+                    return value;
+                })
+                .finally(() => (this._building = null));
+        }
+        return this._building;
+    }
+
+    /** Sets how long a snapshot is reused (tests use 0). */
+    setCacheMs(ms: number): void {
+        this._cacheMs = ms;
+        this._cached = null;
+    }
+
+    /** Builds a progress snapshot from the database (see get). */
+    async build(): Promise<ProgressDTO> {
         const w = ACTIVITY_WINDOW_MINUTES;
         const q = (sql: string, params: any[] = []) => this.dataSource.query(sql, params);
         const [[activity], [hour], [inFlight], instances, nodes, simSets, processRows, [last]] = await Promise.all([
+            // each count on its own index range (run.dispatchedAt, run.completedAt); a failed run was dispatched within the hour
             q(
-                `SELECT SUM(dispatchedAt > NOW() - INTERVAL ? MINUTE) AS dispatched,
-                        SUM(completedAt > NOW() - INTERVAL ? MINUTE) AS results,
-                        SUM(failedAt > NOW() - INTERVAL ? MINUTE) AS failed
-                 FROM run WHERE dispatchedAt > NOW() - INTERVAL 1 DAY`,
+                `SELECT (SELECT COUNT(*) FROM run WHERE dispatchedAt > NOW() - INTERVAL ? MINUTE) AS dispatched,
+                        (SELECT COUNT(*) FROM run WHERE completedAt > NOW() - INTERVAL ? MINUTE) AS results,
+                        (SELECT COUNT(*) FROM run WHERE dispatchedAt > NOW() - INTERVAL 1 HOUR AND failedAt > NOW() - INTERVAL ? MINUTE) AS failed`,
                 [w, w, w]
             ),
             q(`SELECT COUNT(*) AS n FROM run WHERE completedAt > NOW() - INTERVAL 1 HOUR`),
@@ -334,8 +365,19 @@ export class ProgressService {
     /**
      * The current steps' remaining work (the sum the SimSet pages show; later steps are not known yet) and the result
      * rate over the last OUTLOOK_WINDOW_MINUTES, with the instances that produced it and the best such rate of the
-     * last day (the analyst caps its full-fleet estimate there when that rate came from at least as many instances).
+     * last day (see bestRate; the analyst caps its full-fleet estimate there when it came from at least as many instances).
      */
+    /**
+     * Records the current window's rate and returns the best of the last day (kept in memory, so it starts again
+     * after a server restart; scanning a day of runs for it took about a second per request).
+     */
+    bestRate(current: { results: number; instances: number }, now: number = Date.now()): { results: number; instances: number } | null {
+        this._rates = this._rates.filter((r) => now - r.at < 24 * 3600000);
+        if (current.results > 0) this._rates.push({ at: now, ...current });
+        const best = this._rates.reduce<{ results: number; instances: number } | null>((b, r) => (!b || r.results > b.results ? r : b), null);
+        return best ? { results: best.results, instances: best.instances } : null;
+    }
+
     async outlook(simSets: any[], stepProgress: Map<number, StepProgressDTO>): Promise<ProgressOutlookDTO> {
         const w = OUTLOOK_WINDOW_MINUTES;
         const remainingRuns = simSets
@@ -343,23 +385,12 @@ export class ProgressService {
             .reduce((sum: number, s: any) => sum + (stepProgress.get(num(s.id))?.remainingRuns ?? 0), 0);
         const q = (sql: string, params: any[] = []) => this.dataSource.query(sql, params);
         // fleet instance = "<machine id>:<instance>" (node ids are "<machine id>:<instance>:<process index>")
-        const [[rate], [best]] = await Promise.all([
-            q(
-                `SELECT COUNT(*) AS results, COUNT(DISTINCT SUBSTRING_INDEX(nodeId, ':', 2)) AS instances
-                 FROM run WHERE completedAt > NOW() - INTERVAL ? MINUTE`,
-                [w]
-            ),
-            q(
-                `SELECT FLOOR(UNIX_TIMESTAMP(completedAt) / ?) AS slot, COUNT(*) AS results,
-                        COUNT(DISTINCT SUBSTRING_INDEX(nodeId, ':', 2)) AS instances
-                 FROM run WHERE completedAt > NOW() - INTERVAL 1 DAY GROUP BY slot ORDER BY results DESC LIMIT 1`,
-                [w * 60]
-            )
-        ]);
-        return outlookFrom(
-            remainingRuns,
-            { results: num(rate?.results), instances: num(rate?.instances), windowMinutes: w },
-            best ? { results: num(best.results), instances: num(best.instances) } : null
+        const [rate] = await q(
+            `SELECT COUNT(*) AS results, COUNT(DISTINCT SUBSTRING_INDEX(nodeId, ':', 2)) AS instances
+             FROM run WHERE completedAt > NOW() - INTERVAL ? MINUTE`,
+            [w]
         );
+        const current = { results: num(rate?.results), instances: num(rate?.instances) };
+        return outlookFrom(remainingRuns, { ...current, windowMinutes: w }, this.bestRate(current));
     }
 }

@@ -12,6 +12,7 @@ import { SimSetService } from "../src/modules/core/endpoints/sim-set/sim-set.ser
 import { AuthService } from "../src/modules/auth/auth.service";
 import { SimSetSummaryService } from "../src/modules/core/endpoints/sim-set/sim-set-summary.service";
 import { NodeService } from "../src/modules/core/endpoints/node/node.service";
+import { ProgressService } from "../src/modules/core/endpoints/progress/progress.service";
 import { DefaultExceptionFilter } from "../src/common/filters/default-exception/default-exception.filter";
 import { APIRequestInterceptor } from "../src/common/interceptors/api-request/api-request.interceptor";
 
@@ -30,6 +31,7 @@ describe("Node protocol over HTTP (e2e)", () => {
         app.useGlobalFilters(new DefaultExceptionFilter());
         app.useGlobalInterceptors(new APIRequestInterceptor());
         await app.init();
+        app.get(ProgressService).setCacheMs(0); // each request sees the changes made just before it
         const auth = app.get(AuthService);
         await auth.createUser("http-operator", "http-operator-password");
         bearer = "Bearer " + (await auth.authoriseNode("http", "test", "http-operator", "http-operator-password")).key;

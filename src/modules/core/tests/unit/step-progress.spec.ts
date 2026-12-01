@@ -1,4 +1,4 @@
-import { outlookFrom, estimateDesignPoints } from "../../endpoints/progress/progress.service";
+import { outlookFrom, estimateDesignPoints, ProgressService, PROGRESS_CACHE_MS } from "../../endpoints/progress/progress.service";
 
 const limits = { minOrgConfigs: 30, minSimRuns: 10, maxOrgConfigs: 200, maxSimRuns: 1000 };
 const row = (ct: number, converged: boolean, orgConfigCount: number, runs: number, convergedRuns: number | null = null) => ({
@@ -46,5 +46,37 @@ describe("outlookFrom", () => {
         const o = outlookFrom(1000, { results: 0, instances: 0, windowMinutes: 15 }, null);
         expect([o.resultsPerMinute, o.resultsPerInstanceMinute, o.minutesAtCurrentRate, o.bestResultsPerMinute, o.bestInstances]).toEqual([0, null, null, null, null]);
         expect(outlookFrom(0, { results: 30, instances: 1, windowMinutes: 15 }, null).minutesAtCurrentRate).toBeNull();
+    });
+});
+
+describe("ProgressService snapshot sharing and best rate", () => {
+    it("builds once for concurrent callers, reuses the snapshot for PROGRESS_CACHE_MS, then rebuilds", async () => {
+        const service = new ProgressService({} as any);
+        let builds = 0;
+        let release: () => void = () => undefined;
+        (service as any).build = () => {
+            builds++;
+            return new Promise((resolve) => (release = () => resolve({ n: builds } as any)));
+        };
+        const t = Date.now();
+        const a = service.get(t);
+        const b = service.get(t);
+        release();
+        expect([await a, await b]).toEqual([{ n: 1 }, { n: 1 }]);
+        expect(await service.get(Date.now() + 1000)).toEqual({ n: 1 });
+        const c = service.get(Date.now() + PROGRESS_CACHE_MS + 1);
+        release();
+        expect(await c).toEqual({ n: 2 });
+        expect(builds).toBe(2);
+    });
+
+    it("keeps the best window rate of the last day", () => {
+        const service = new ProgressService({} as any);
+        const t0 = Date.parse("2026-12-01T12:00:00Z");
+        expect(service.bestRate({ results: 0, instances: 0 }, t0)).toBeNull();
+        expect(service.bestRate({ results: 10800, instances: 8 }, t0)).toEqual({ results: 10800, instances: 8 });
+        expect(service.bestRate({ results: 2460, instances: 4 }, t0 + 3600000)).toEqual({ results: 10800, instances: 8 });
+        // a day later the 8-instance window has expired
+        expect(service.bestRate({ results: 2460, instances: 4 }, t0 + 25 * 3600000)).toEqual({ results: 2460, instances: 4 });
     });
 });
