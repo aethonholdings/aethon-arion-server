@@ -18,7 +18,10 @@ ROOT=/opt/arion
 IMAGE="$ROOT/image.txt"
 REPOS="core pipeline c1 node"
 export DEBIAN_FRONTEND=noninteractive HOME=/root
+# shellcheck source=lib/node-code.sh
 . "$(dirname "$0")/lib/node-code.sh"
+# shellcheck source=lib/aws-cli.sh
+. "$(dirname "$0")/lib/aws-cli.sh"
 # the repositories belong to the arion user; git refuses to work on them as root otherwise
 git config --global --add safe.directory '*' 2>/dev/null || true
 
@@ -31,7 +34,7 @@ else
         curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
         apt-get install -y -q nodejs
     fi
-    command -v aws >/dev/null || snap install aws-cli --classic
+    arion_install_aws_cli   # AWS's own download, not the Snap store (see lib/aws-cli.sh)
     command -v pm2 >/dev/null || npm install -g pm2@5 --no-audit --no-fund
 fi
 

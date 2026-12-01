@@ -7,6 +7,8 @@
 set -euo pipefail
 exec > >(tee -a /var/log/arion-setup.log) 2>&1
 echo "=== Arion main setup $(date -Is)"
+# shellcheck source=lib/aws-cli.sh
+. "$(dirname "$0")/lib/aws-cli.sh"
 
 REGION="${ARION_REGION:?}"
 BRANCH="${ARION_BRANCH:-main}"
@@ -36,7 +38,7 @@ if ! command -v node >/dev/null || ! node --version | grep -q '^v22'; then
     curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
     apt-get install -y -q nodejs
 fi
-command -v aws >/dev/null || snap install aws-cli --classic
+arion_install_aws_cli   # AWS's own download, not the Snap store (see lib/aws-cli.sh)
 command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
 status "packages-installed"
 
