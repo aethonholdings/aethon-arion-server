@@ -173,6 +173,8 @@ describe("Node protocol over HTTP (e2e)", () => {
             expect(point.expectedRuns).toBeGreaterThanOrEqual(point.runs);
         }
         expect(sp.remainingRuns).toBe(sp.points.filter((p: any) => !p.converged).reduce((a: number, p: any) => a + p.expectedRuns - p.runs, 0));
+        expect(sp.results).toBe(sp.points.reduce((a: number, p: any) => a + p.runs, 0));
+        expect(sp.maxOrgConfigs).toBeGreaterThan(0);
         // the SimSet page's endpoint gives the same step
         const one = (await request(app.getHttpServer()).get(`/arion/progress/sim-set/${simSet.id}`)).body.payload;
         expect([one.stepCount, one.designPoints, one.convergedDesignPoints]).toEqual([sp.stepCount, sp.designPoints, sp.convergedDesignPoints]);

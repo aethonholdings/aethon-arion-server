@@ -57,9 +57,8 @@ export class StepDesignPointProgressDTO {
 
 /**
  * Estimated progress of a SimSet's current step. The total work of a step is not known in advance (design points add
- * org configs and runs until they converge), so the expected runs of a design point are: org configs needed (the
- * larger of the minimum and those created so far) x runs per org config (the average of its converged ones, else the
- * minimum). A converged design point counts as done.
+ * org configs and runs until they converge); see estimateDesignPoints for how a design point's expected runs are
+ * estimated. A converged design point counts as done.
  */
 export class StepProgressDTO {
     @ApiProperty() stepCount: number;
@@ -68,6 +67,8 @@ export class StepProgressDTO {
     @ApiProperty() convergedDesignPoints: number;
     @ApiProperty({ description: "Estimated share of the step done, 0 to 1" }) fraction: number;
     @ApiProperty({ description: "Estimated runs still needed" }) remainingRuns: number;
+    @ApiProperty({ description: "Results counted in this step so far, all design points" }) results: number;
+    @ApiProperty({ description: "Most org configs a design point may use" }) maxOrgConfigs: number;
     @ApiProperty({ description: "Most runs the step could still need (every unconverged design point at the org config and run caps)" }) worstCaseRuns: number;
     @ApiProperty({ description: "Results this SimSet received per minute over the last 5 minutes" }) resultsPerMinute: number;
     @ApiPropertyOptional({ description: "Estimated minutes to finish the step at that rate, or null" }) etaMinutes: number | null;

@@ -14,6 +14,54 @@ export const ACTIVITY_WINDOW_MINUTES = 5;
 const num = (value: any): number => Number(value ?? 0);
 const iso = (value: any): string | null => (value ? new Date(value).toISOString() : null);
 
+/** Rows of the step progress query: one per design point (convergence test) of a step. */
+export interface DesignPointRow {
+    ct: any;
+    converged: any;
+    orgConfigCount: any;
+    requiredOrgConfigs: any;
+    runs: any;
+    convergedRuns: any;
+}
+
+/**
+ * Estimated progress of a step's design points. A converged design point is done. For the others the expected runs
+ * come from the step's converged design points when there are any (they ran the same model at nearby settings, so
+ * their totals are the best evidence: the average of their runs, and at least their average org configs times runs
+ * per org config); otherwise from the minimums (org configs needed x runs per converged org config, else the
+ * minimum runs). The share done is runs / expected runs, at most 0.99 until converged.
+ */
+export function estimateDesignPoints(
+    rows: DesignPointRow[],
+    limits: { minOrgConfigs: number; minSimRuns: number; maxOrgConfigs: number; maxSimRuns: number }
+): { convergenceTestId: number; converged: boolean; fraction: number; runs: number; expectedRuns: number; orgConfigs: number; worst: number }[] {
+    const n = (v: any) => Number(v ?? 0);
+    const done = rows.filter((r) => n(r.converged) === 1);
+    const siblingRuns = done.length > 0 ? done.reduce((sum, r) => sum + n(r.runs), 0) / done.length : null;
+    return rows.map((p) => {
+        const converged = n(p.converged) === 1;
+        const orgConfigs = n(p.orgConfigCount);
+        const runs = n(p.runs);
+        let expected: number;
+        if (converged) expected = runs;
+        else if (siblingRuns !== null) expected = Math.max(runs, Math.round(siblingRuns));
+        else {
+            const needed = Math.max(limits.minOrgConfigs, orgConfigs, n(p.requiredOrgConfigs));
+            const perOrg = p.convergedRuns === null || p.convergedRuns === undefined ? limits.minSimRuns : Math.max(limits.minSimRuns, n(p.convergedRuns));
+            expected = Math.max(runs, Math.round(needed * perOrg));
+        }
+        return {
+            convergenceTestId: n(p.ct),
+            converged,
+            fraction: converged ? 1 : expected > 0 ? Math.min(0.99, runs / expected) : 0,
+            runs,
+            expectedRuns: expected,
+            orgConfigs,
+            worst: converged ? 0 : Math.max(0, limits.maxOrgConfigs * limits.maxSimRuns - runs)
+        };
+    });
+}
+
 /** Finish times (minutes) the Monitor suggests fleet sizes for. */
 export const FINISH_TARGETS_MINUTES = [30, 60, 120, 240];
 
@@ -220,22 +268,11 @@ export class ProgressService {
         const active = anyActivity ?? [...rateByState.values()].some((v) => v > 0);
         for (const [stateId, simSet] of byState) {
             const own = points.filter((p: any) => num(p.stateId) === stateId);
-            const pointProgress = own.map((p: any) => {
-                const converged = num(p.converged) === 1;
-                const orgConfigs = num(p.orgConfigCount);
-                const needed = Math.max(this._minOrgConfigs, orgConfigs, num(p.requiredOrgConfigs));
-                const perOrg = p.convergedRuns === null || p.convergedRuns === undefined ? this._minSimRuns : Math.max(this._minSimRuns, num(p.convergedRuns));
-                const runs = num(p.runs);
-                const expectedRuns = converged ? runs : Math.max(runs, Math.round(needed * perOrg));
-                return {
-                    convergenceTestId: num(p.ct),
-                    converged,
-                    fraction: converged ? 1 : expectedRuns > 0 ? Math.min(0.99, runs / expectedRuns) : 0,
-                    runs,
-                    expectedRuns,
-                    orgConfigs,
-                    worst: converged ? 0 : Math.max(0, this._maxOrgConfigs * this._maxSimRuns - runs)
-                };
+            const pointProgress = estimateDesignPoints(own, {
+                minOrgConfigs: this._minOrgConfigs,
+                minSimRuns: this._minSimRuns,
+                maxOrgConfigs: this._maxOrgConfigs,
+                maxSimRuns: this._maxSimRuns
             });
             const remainingRuns = pointProgress.reduce((sum: number, p: any) => sum + (p.converged ? 0 : Math.max(0, p.expectedRuns - p.runs)), 0);
             const resultsPerMinute = Math.round((rateByState.get(stateId) ?? 0) * 10) / 10;
@@ -257,6 +294,8 @@ export class ProgressService {
                 convergedDesignPoints: pointProgress.filter((p: any) => p.converged).length,
                 fraction: pointProgress.length > 0 ? pointProgress.reduce((sum: number, p: any) => sum + p.fraction, 0) / pointProgress.length : 0,
                 remainingRuns,
+                results: pointProgress.reduce((sum: number, p: any) => sum + p.runs, 0),
+                maxOrgConfigs: this._maxOrgConfigs,
                 worstCaseRuns: pointProgress.reduce((sum: number, p: any) => sum + p.worst, 0),
                 resultsPerMinute,
                 etaMinutes: resultsPerMinute > 0 && remainingRuns > 0 ? Math.max(1, Math.round(remainingRuns / resultsPerMinute)) : null,
