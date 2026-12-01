@@ -1,7 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { States } from "aethon-arion-pipeline";
-import { ProgressDTO, ProgressNodeDTO, ProgressOutlookDTO, ProgressProcessDTO, ProgressSimSetDTO } from "./progress.dto";
+import { NotFoundException } from "@nestjs/common";
+import { ProgressDTO, ProgressNodeDTO, ProgressOutlookDTO, ProgressProcessDTO, ProgressSimSetDTO, StepProgressDTO } from "./progress.dto";
 import environment from "../../../../../env/environment";
 
 /** Seconds without a heartbeat after which a process counts as silent. */
@@ -22,6 +23,8 @@ export class ProgressService {
     private _expectedVersion: string | null = environment().nodes?.expectedVersion ?? null;
     private _minSimRuns: number = environment().options.minSimRuns ?? 3;
     private _minOrgConfigs: number = environment().options.minOrgConfigs ?? 3;
+    private _maxOrgConfigs: number = environment().options.maxOrgConfigs ?? 200;
+    private _maxSimRuns: number = environment().options.maxSimRuns ?? 1000;
 
     constructor(private dataSource: DataSource) {}
 
@@ -55,6 +58,7 @@ export class ProgressService {
             ),
             q(
                 `SELECT s.id, s.description, s.state, s.currentOptimiserStateId,
+                        JSON_EXTRACT(s.optimiserParams, '$.iterations.max') AS maxSteps, cur.stepCount AS currentStepCount,
                         (SELECT COUNT(*) FROM optimiser_state o WHERE o.simSetId = s.id) AS steps,
                         cur.status AS currentStepStatus, cur.percentComplete AS currentStepPercentComplete
                  FROM sim_set s LEFT JOIN optimiser_state cur ON cur.id = s.currentOptimiserStateId
@@ -127,6 +131,7 @@ export class ProgressService {
 
         const results = num(activity?.results);
         const outlook = await this.outlook(averageRunMs, processes);
+        const stepProgress = await this.stepProgress(simSets);
         return {
             generatedAt: new Date().toISOString(),
             activity: {
@@ -157,11 +162,109 @@ export class ProgressService {
                     runningSimConfigs: num(counts[num(s.id)]?.running),
                     failedSimConfigs: num(counts[num(s.id)]?.failed),
                     results: num(counts[num(s.id)]?.results),
-                    lastResultAt: iso(counts[num(s.id)]?.lastResultAt)
+                    lastResultAt: iso(counts[num(s.id)]?.lastResultAt),
+                    stepProgress: stepProgress.get(num(s.id)) ?? null
                 })
             ),
             outlook
         };
+    }
+
+    /** Step progress of one SimSet (its page). */
+    async simSetStep(id: number): Promise<StepProgressDTO | null> {
+        const rows = await this.dataSource.query(
+            `SELECT s.id, s.state, s.currentOptimiserStateId, JSON_EXTRACT(s.optimiserParams, '$.iterations.max') AS maxSteps,
+                    cur.stepCount AS currentStepCount, cur.status AS currentStepStatus
+             FROM sim_set s LEFT JOIN optimiser_state cur ON cur.id = s.currentOptimiserStateId WHERE s.id = ?`,
+            [id]
+        );
+        if (rows.length === 0) throw new NotFoundException(`SimSet ${id} not found`);
+        // "waiting" needs to know whether any other SimSet is receiving results
+        const [busy] = await this.dataSource.query(`SELECT COUNT(*) AS n FROM run WHERE completedAt > NOW() - INTERVAL 5 MINUTE`);
+        return (await this.stepProgress(rows, num(busy?.n) > 0)).get(id) ?? null;
+    }
+
+    /**
+     * Estimated progress of each SimSet's current step (see StepProgressDTO). `anyActivity` (any results in the last
+     * 5 minutes, fleet wide) tells "waiting" from "idle"; by default it is taken from these SimSets' own rates.
+     */
+    async stepProgress(simSets: any[], anyActivity?: boolean): Promise<Map<number, StepProgressDTO>> {
+        const result = new Map<number, StepProgressDTO>();
+        const byState = new Map<number, any>();
+        for (const s of simSets) if (s.currentOptimiserStateId) byState.set(num(s.currentOptimiserStateId), s);
+        const stateIds = [...byState.keys()];
+        if (stateIds.length === 0) return result;
+        const q = (sql: string, params: any[] = []) => this.dataSource.query(sql, params);
+        const [points, rates] = await Promise.all([
+            q(
+                `SELECT l.optimiserStateId AS stateId, ct.id AS ct, ct.converged, ct.orgConfigCount, ct.requiredOrgConfigs,
+                        COUNT(sc.id) AS simConfigs, COALESCE(SUM(sc.runCount), 0) AS runs,
+                        AVG(CASE WHEN sc.converged = 1 THEN sc.runCount END) AS convergedRuns
+                 FROM optimiser_state_convergence_tests_convergence_test l
+                 JOIN convergence_test ct ON ct.id = l.convergenceTestId
+                 LEFT JOIN sim_config sc ON sc.convergenceTestId = ct.id
+                 WHERE l.optimiserStateId IN (?)
+                 GROUP BY l.optimiserStateId, ct.id ORDER BY ct.id`,
+                [stateIds]
+            ),
+            q(
+                `SELECT l.optimiserStateId AS stateId, COUNT(*) AS n
+                 FROM run r JOIN sim_config sc ON sc.id = r.simConfigId
+                 JOIN optimiser_state_convergence_tests_convergence_test l ON l.convergenceTestId = sc.convergenceTestId
+                 WHERE l.optimiserStateId IN (?) AND r.completedAt > NOW() - INTERVAL ? MINUTE
+                 GROUP BY l.optimiserStateId`,
+                [stateIds, ACTIVITY_WINDOW_MINUTES]
+            )
+        ]);
+        const rateByState = new Map<number, number>(rates.map((r: any) => [num(r.stateId), num(r.n) / ACTIVITY_WINDOW_MINUTES]));
+        const active = anyActivity ?? [...rateByState.values()].some((v) => v > 0);
+        for (const [stateId, simSet] of byState) {
+            const own = points.filter((p: any) => num(p.stateId) === stateId);
+            const pointProgress = own.map((p: any) => {
+                const converged = num(p.converged) === 1;
+                const orgConfigs = num(p.orgConfigCount);
+                const needed = Math.max(this._minOrgConfigs, orgConfigs, num(p.requiredOrgConfigs));
+                const perOrg = p.convergedRuns === null || p.convergedRuns === undefined ? this._minSimRuns : Math.max(this._minSimRuns, num(p.convergedRuns));
+                const runs = num(p.runs);
+                const expectedRuns = converged ? runs : Math.max(runs, Math.round(needed * perOrg));
+                return {
+                    convergenceTestId: num(p.ct),
+                    converged,
+                    fraction: converged ? 1 : expectedRuns > 0 ? Math.min(0.99, runs / expectedRuns) : 0,
+                    runs,
+                    expectedRuns,
+                    orgConfigs,
+                    worst: converged ? 0 : Math.max(0, this._maxOrgConfigs * this._maxSimRuns - runs)
+                };
+            });
+            const remainingRuns = pointProgress.reduce((sum: number, p: any) => sum + (p.converged ? 0 : Math.max(0, p.expectedRuns - p.runs)), 0);
+            const resultsPerMinute = Math.round((rateByState.get(stateId) ?? 0) * 10) / 10;
+            const finished = simSet.state === States.COMPLETED || simSet.state === States.FAILED;
+            const unconverged = pointProgress.some((p: any) => !p.converged);
+            const status = finished
+                ? simSet.state
+                : resultsPerMinute > 0
+                  ? "running"
+                  : !unconverged && pointProgress.length > 0
+                    ? "pending"
+                    : active
+                      ? "waiting"
+                      : "idle";
+            result.set(num(simSet.id), {
+                stepCount: num(simSet.currentStepCount),
+                maxSteps: simSet.maxSteps === null || simSet.maxSteps === undefined ? null : num(simSet.maxSteps),
+                designPoints: pointProgress.length,
+                convergedDesignPoints: pointProgress.filter((p: any) => p.converged).length,
+                fraction: pointProgress.length > 0 ? pointProgress.reduce((sum: number, p: any) => sum + p.fraction, 0) / pointProgress.length : 0,
+                remainingRuns,
+                worstCaseRuns: pointProgress.reduce((sum: number, p: any) => sum + p.worst, 0),
+                resultsPerMinute,
+                etaMinutes: resultsPerMinute > 0 && remainingRuns > 0 ? Math.max(1, Math.round(remainingRuns / resultsPerMinute)) : null,
+                status,
+                points: pointProgress.map(({ worst, ...p }: any) => p)
+            });
+        }
+        return result;
     }
 
     /** The known outstanding work and the fleet sizes that would finish it in the FINISH_TARGETS_MINUTES. */

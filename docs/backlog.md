@@ -17,6 +17,7 @@ None.
 | Scale the node fleet from the analyst's Monitor page | `GET/PUT /arion/fleet`; Monitor page, Node fleet |
 | Production `minOrgConfigs` raised from 10 to 30 (coverage of organisational variety, not precision; about 3x the runs per step). See "Notes on fragile organisations" | `deploy/aws/main-setup.sh`, deployed 2026-11-28 |
 | Create SimSet page, tab "Spans × layers set" (the single SimSet form is unchanged in its own tab): one C1 gradient ascent SimSet per combination of spans and layers, other settings shared, named "[prefix ·] Span S · Layers L". Combinations above 160 agents are not created; the preview shows agents and database growth per step (about 28 bytes x agents^2 per org config, 210 org configs per step) | analyst `containers/sim-set/create/range`, `functions/structure-range.ts`, deployed 2026-11-30 |
+| Step progress: `progress.simSets[].stepProgress` and `GET /progress/sim-set/:id` estimate the current step's share done (expected runs per design point = org configs needed x runs per converged org config, else the minimums), runs left, results per minute over 5 min, time left, and running / waiting / idle. Shown on the SimSet page header (every 30 s while running), per design point in the Org configs tab, in the SimSet list and on the Monitor | server `progress.service.ts`, analyst `widgets/step-progress` |
 | SimConfig page: Org config tab (the associated org config's configuration, link to its page) and a Control experiment button for that org config | analyst, `sim-config/:id` |
 
 ## Planned: node features

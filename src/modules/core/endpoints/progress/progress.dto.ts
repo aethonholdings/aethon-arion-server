@@ -45,6 +45,40 @@ export class ProgressProcessDTO {
     @ApiProperty({ description: "Runs other node code than the server deployed" }) outdated: boolean;
 }
 
+/** Estimated progress of one design point (convergence test) of a SimSet's current step. */
+export class StepDesignPointProgressDTO {
+    @ApiProperty() convergenceTestId: number;
+    @ApiProperty() converged: boolean;
+    @ApiProperty({ description: "Estimated share of the design point's work done, 0 to 1 (1 when converged)" }) fraction: number;
+    @ApiProperty({ description: "Runs counted so far" }) runs: number;
+    @ApiProperty({ description: "Runs expected on present evidence" }) expectedRuns: number;
+    @ApiProperty() orgConfigs: number;
+}
+
+/**
+ * Estimated progress of a SimSet's current step. The total work of a step is not known in advance (design points add
+ * org configs and runs until they converge), so the expected runs of a design point are: org configs needed (the
+ * larger of the minimum and those created so far) x runs per org config (the average of its converged ones, else the
+ * minimum). A converged design point counts as done.
+ */
+export class StepProgressDTO {
+    @ApiProperty() stepCount: number;
+    @ApiPropertyOptional({ description: "The optimiser's step limit, or null" }) maxSteps: number | null;
+    @ApiProperty() designPoints: number;
+    @ApiProperty() convergedDesignPoints: number;
+    @ApiProperty({ description: "Estimated share of the step done, 0 to 1" }) fraction: number;
+    @ApiProperty({ description: "Estimated runs still needed" }) remainingRuns: number;
+    @ApiProperty({ description: "Most runs the step could still need (every unconverged design point at the org config and run caps)" }) worstCaseRuns: number;
+    @ApiProperty({ description: "Results this SimSet received per minute over the last 5 minutes" }) resultsPerMinute: number;
+    @ApiPropertyOptional({ description: "Estimated minutes to finish the step at that rate, or null" }) etaMinutes: number | null;
+    @ApiProperty({
+        enum: ["running", "waiting", "idle", "pending", "completed", "failed"],
+        description: "running: receiving results; waiting: unfinished but receiving none while other SimSets are; idle: unfinished and nothing is receiving results"
+    })
+    status: string;
+    @ApiProperty({ type: StepDesignPointProgressDTO, isArray: true }) points: StepDesignPointProgressDTO[];
+}
+
 export class ProgressSimSetDTO {
     @ApiProperty() id: number;
     @ApiProperty() description: string;
@@ -59,6 +93,7 @@ export class ProgressSimSetDTO {
     @ApiProperty() failedSimConfigs: number;
     @ApiProperty({ description: "Results counted towards convergence" }) results: number;
     @ApiPropertyOptional() lastResultAt: string | null;
+    @ApiPropertyOptional({ type: StepProgressDTO, description: "Estimated progress of the current step" }) stepProgress: StepProgressDTO | null;
 }
 
 export class ProgressSuggestionDTO {

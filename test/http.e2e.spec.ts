@@ -155,6 +155,28 @@ describe("Node protocol over HTTP (e2e)", () => {
         const expected = (minutes: number) => Math.max(1, Math.ceil((sized.remainingRuns * 60000) / (minutes * 60000 * 4)));
         expect(sized.suggestions.map((x: any) => x.instances)).toEqual([30, 60, 120, 240].map(expected));
         expect((await service.outlook(null, [])).suggestions).toEqual([]);
+
+        // step progress: the running SimSet's current step, estimated from its design points
+        const sp = simSet.stepProgress;
+        expect(sp).toEqual(jasmineLike({ stepCount: expect.any(Number), designPoints: expect.any(Number) }));
+        expect(sp.designPoints).toBeGreaterThan(0);
+        expect(sp.points.length).toBe(sp.designPoints);
+        expect(sp.fraction).toBeGreaterThanOrEqual(0);
+        expect(sp.fraction).toBeLessThanOrEqual(1);
+        expect(sp.convergedDesignPoints).toBe(sp.points.filter((p: any) => p.converged).length);
+        expect(["running", "waiting", "idle", "pending"]).toContain(sp.status);
+        expect(sp.maxSteps).toBe(10); // the http SimSet's iteration limit
+        for (const point of sp.points) {
+            // converged: done; otherwise runs so far over the runs expected on present evidence (below 1)
+            if (point.converged) expect(point.fraction).toBe(1);
+            else expect(point.fraction).toBeCloseTo(Math.min(0.99, point.runs / point.expectedRuns), 6);
+            expect(point.expectedRuns).toBeGreaterThanOrEqual(point.runs);
+        }
+        expect(sp.remainingRuns).toBe(sp.points.filter((p: any) => !p.converged).reduce((a: number, p: any) => a + p.expectedRuns - p.runs, 0));
+        // the SimSet page's endpoint gives the same step
+        const one = (await request(app.getHttpServer()).get(`/arion/progress/sim-set/${simSet.id}`)).body.payload;
+        expect([one.stepCount, one.designPoints, one.convergedDesignPoints]).toEqual([sp.stepCount, sp.designPoints, sp.convergedDesignPoints]);
+        expect((await request(app.getHttpServer()).get("/arion/progress/sim-set/999999")).status).toBe(404);
     });
 
     it("reports no fleet when the server manages none, and resizes only through POST /fleet/scale", async () => {
