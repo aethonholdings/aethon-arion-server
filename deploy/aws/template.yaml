@@ -27,9 +27,17 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional address range (e.g. your public IP as a.b.c.d/32) allowed to SSH to the main instance
+  NodeImage:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional prebuilt node image (ami-...) made by bake-node-image.sh; empty uses plain Ubuntu and builds the node at
+      boot (about 2 minutes). A node on a prebuilt image takes work within about a minute, and rebuilds only when the
+      branch has moved since the image was made.
 
 Conditions:
   HasSshCidr: !Not [!Equals [!Ref SshCidr, ""]]
+  HasNodeImage: !Not [!Equals [!Ref NodeImage, ""]]
 
 Resources:
   # ------------------------------------------------------------------ network
@@ -215,7 +223,7 @@ Resources:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateData:
-        ImageId: !Ref UbuntuAmi
+        ImageId: !If [HasNodeImage, !Ref NodeImage, !Ref UbuntuAmi]
         IamInstanceProfile: { Arn: !GetAtt NodeInstanceProfile.Arn }
         SecurityGroupIds: [!Ref NodeSecurityGroup]
         MetadataOptions: { HttpTokens: required }
@@ -229,8 +237,13 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             export ARION_REGION=${AWS::Region} ARION_BRANCH=${Branch}
-            apt-get update -q && apt-get install -y -q git
-            git clone -q --depth 1 --branch "$ARION_BRANCH" https://github.com/aethonholdings/aethon-arion-server.git /opt/arion-deploy
+            # a prebuilt image already has git and the deployment scripts: update them rather than install
+            command -v git >/dev/null || (apt-get update -q && apt-get install -y -q git)
+            if [ -d /opt/arion-deploy/.git ]; then
+              git -C /opt/arion-deploy fetch -q --depth 1 origin "$ARION_BRANCH" && git -C /opt/arion-deploy reset -q --hard FETCH_HEAD
+            else
+              git clone -q --depth 1 --branch "$ARION_BRANCH" https://github.com/aethonholdings/aethon-arion-server.git /opt/arion-deploy
+            fi
             bash /opt/arion-deploy/deploy/aws/node-setup.sh
   NodeGroup:
     Type: AWS::AutoScaling::AutoScalingGroup

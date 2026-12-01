@@ -9,7 +9,7 @@ A small, home-scale deployment: one main instance and a Spot node fleet that run
 | Network | Own VPC; no inbound internet access except SSH from EC2 Instance Connect. Nodes reach the server on its private address |
 | Secrets | SSM Parameter Store: `/arion/db-password`, `/arion/operator-password`, `/arion/node-key`, `/arion/server-url` |
 
-Files: `template.yaml` (CloudFormation), `main-setup.sh` (main instance), `node-setup.sh` (each node), `update.sh` (updates).
+Files: `template.yaml` (CloudFormation), `main-setup.sh` (main instance), `node-setup.sh` and `lib/node-code.sh` (each node), `update.sh` (updates), `bake-node-image.sh` (prebuilt node image).
 
 ## Set up
 
@@ -58,6 +58,22 @@ Files: `template.yaml` (CloudFormation), `main-setup.sh` (main instance), `node-
 | Fleet size suggestion | The Monitor estimates the known outstanding runs and suggests instances to finish them in 30 min to 4 h |
 
 Commands reach processes with their next heartbeat (within about 10 s) and expire after 10 minutes.
+
+## Prebuilt node image (optional)
+
+A new node normally installs Node.js and its tools and builds the code at boot: about 2 minutes from launch to taking
+work (measured 2 min 17 s). With a prebuilt image it skips both and takes work within about a minute; if the branch
+has moved since the image was made, it rebuilds only the code.
+
+| Step | How |
+|---|---|
+| 1 Template | Apply the current `template.yaml` to the stack once (adds the `NodeImage` parameter, empty by default, and user data that works on both plain and prebuilt images). Nothing changes for nodes until step 3 |
+| 2 Bake | `bash deploy/aws/bake-node-image.sh` from a machine with the AWS CLI and administrator credentials (or CloudShell). It launches an on-demand builder from plain Ubuntu, builds the node there (no key, no processes, so the image holds no secret), images it, deletes the builder and keeps the two newest images. About 5 minutes, a few cents |
+| 3 Use | `bash deploy/aws/bake-node-image.sh --apply` bakes and sets `NodeImage` on the stack; or set the parameter yourself. Only nodes launched afterwards use the image |
+| Rebake | After deploying changes to node, core, pipeline or c1 code. Until then new nodes still work: they rebuild the changed code at boot (about as slow as without an image) |
+| Back out | Set `NodeImage` to empty: nodes build from plain Ubuntu again |
+
+Each kept image costs about $0.60 a month (12 GB snapshot).
 
 ## Node robustness
 

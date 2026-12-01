@@ -74,7 +74,7 @@ Done when: a run can be drained, paused and resumed from the Monitor, and a flee
 |---|---|---|---|---|
 | 4.1 Long polling | `GET /arion/sim-config/next?wait=25`: with no work the server waits up to 25 s, checking every 2 s, before answering empty; idle nodes stop polling every 2 s | server, node | e2e: answers as soon as work appears; empty after the wait | S |
 | 4.2 Several runs per request | `GET /arion/sim-config/next-batch?count=k` returns up to k runs; the node keeps a small local queue sized to its processes | server, node | e2e: k distinct run tickets; leases per run | S |
-| 4.3 Prebuilt node image | `deploy/aws/bake-node-image.sh` makes an image from a ready node and points the launch template at it (template parameter `NodeImage`, default the plain Ubuntu image); node setup skips installing and building when its image already has the deployed commit | deploy, template | New instance takes work within about 1 minute; falls back to a full build on a commit change | M |
+| 4.3 Prebuilt node image (**code done**, not applied: template change, bake and `NodeImage` pending; see `deploy/aws/README.md`. Measured boot to work without an image: 2 min 17 s) | `deploy/aws/bake-node-image.sh` makes an image from a ready node and points the launch template at it (template parameter `NodeImage`, default the plain Ubuntu image); node setup skips installing and building when its image already has the deployed commit | deploy, template | New instance takes work within about 1 minute; falls back to a full build on a commit change | M |
 
 Done when: a node takes work within about a minute of launch, and an idle fleet makes about one request per process
 every 25 s.
