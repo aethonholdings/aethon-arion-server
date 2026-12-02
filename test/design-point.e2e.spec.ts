@@ -40,7 +40,8 @@ describe("Design points (e2e)", () => {
                     config: {
                         spans: 2,
                         layers: 2,
-                        gains: { influence: 0.00001, judgment: 0.00003, incentive: 0.00001 },
+                        // gains of its own, so that its design points are not shared with other suites' SimSets
+                        gains: { influence: 0.000011, judgment: 0.000031, incentive: 0.000011 },
                         graph: "top-down",
                         actionStateProbability: 0.85,
                         matrixInit: { influence: "purposeful", judgment: "random", incentive: "purposeful" },
@@ -137,7 +138,7 @@ describe("Design points (e2e)", () => {
         expect(performances).toEqual([...performances].sort((a: number, b: number) => b - a));
         for (const o of view.orgConfigList.filter((x: any) => x.avgPerformance !== null)) {
             expect(o.share).toBeCloseTo(o.avgPerformance / view.ceiling, 12);
-            expect(Number.isInteger(o.replicate)).toBe(true);
+            expect(o.replicate === null || Number.isInteger(o.replicate)).toBe(true); // null: made before per-replicate seeding
         }
         expect((await request(app.getHttpServer()).get("/arion/design-point/999999")).status).toBe(404);
     });
