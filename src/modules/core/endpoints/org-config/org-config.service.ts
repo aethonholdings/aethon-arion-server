@@ -76,6 +76,57 @@ export class OrgConfigService {
         return (await repository.findOneByOrFail({ id: simConfigParamsId })).seed;
     }
 
+    /**
+     * Org configs for index tables, without the agent tensors (which grow with the square of the agents: 3,010 org
+     * configs of 7 agents came to 18.6 MB): id, agent count, configurator params id and hash, and each sim config's
+     * id, state, convergence, run count and average performance. One query, no ORM hydration.
+     */
+    async findLean(where: { agentCount?: number; running?: boolean }): Promise<any[]> {
+        const conditions: string[] = [];
+        const params: any[] = [];
+        if (where.agentCount !== undefined) {
+            conditions.push("oc.agentCount = ?");
+            params.push(where.agentCount);
+        }
+        if (where.running) conditions.push("oc.id IN (SELECT orgConfigId FROM sim_config WHERE state = 'running')");
+        const rows: any[] = await this.dataSource.query(
+            `SELECT oc.id, oc.agentCount, oc.configuratorParamsId, cp.hash, cp.modelName,
+                    sc.id AS scId, sc.state AS scState, sc.converged AS scConverged, sc.runCount AS scRunCount,
+                    sc.avgPerformance AS scAvgPerformance, sc.stdDevPerformance AS scStdDevPerformance
+             FROM org_config oc
+             LEFT JOIN configurator_params cp ON cp.id = oc.configuratorParamsId
+             LEFT JOIN sim_config sc ON sc.orgConfigId = oc.id
+             ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""}
+             ORDER BY oc.id, sc.id`,
+            params
+        );
+        const byId = new Map<number, any>();
+        const num = (v: any) => (v === null || v === undefined ? null : Number(v));
+        for (const r of rows) {
+            let org = byId.get(r.id);
+            if (!org) {
+                org = {
+                    id: r.id,
+                    agentCount: num(r.agentCount),
+                    configuratorParams: { id: r.configuratorParamsId, hash: r.hash, modelName: r.modelName },
+                    simConfigs: []
+                };
+                byId.set(r.id, org);
+            }
+            if (r.scId !== null && r.scId !== undefined)
+                org.simConfigs.push({
+                    id: r.scId,
+                    orgConfigId: r.id,
+                    state: r.scState,
+                    converged: r.scConverged === 1 || r.scConverged === true || r.scConverged === "1",
+                    runCount: num(r.scRunCount),
+                    avgPerformance: num(r.scAvgPerformance),
+                    stdDevPerformance: num(r.scStdDevPerformance)
+                });
+        }
+        return [...byId.values()];
+    }
+
     findRunning(): Promise<OrgConfigDTO[]> {
         return this.dataSource
             .getRepository(OrgConfig)

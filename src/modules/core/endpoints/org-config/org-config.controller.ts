@@ -34,8 +34,10 @@ export class OrgConfigController {
         isArray: true,
         description: "All OrgConfig objects that have at least one SimConfig in the running state"
     })
-    running(): Promise<OrgConfigDTOGet[]> {
-        return this.orgConfigService.findRunning() as Promise<OrgConfigDTOGet[]>;
+    @ApiQuery({ name: "full", required: false, type: Boolean, description: "true: complete org configs with agent tensors; default: lean rows (no tensors)" })
+    running(@Query("full") full?: string): Promise<OrgConfigDTOGet[]> {
+        if (full === "true" || full === "1") return this.orgConfigService.findRunning() as Promise<OrgConfigDTOGet[]>;
+        return this.orgConfigService.findLean({ running: true });
     }
 
     // endpoint that fetches all OrgConfigs with a given agent count, including simConfigs
@@ -51,8 +53,10 @@ export class OrgConfigController {
         isArray: true,
         description: "All OrgConfig objects with the specified agent count, including their SimConfigs"
     })
-    byAgentCount(@Param("agentCount", ParseIntPipe) agentCount: number): Promise<OrgConfigDTOGet[]> {
-        return this.orgConfigService.findByAgentCount(agentCount) as Promise<OrgConfigDTOGet[]>;
+    @ApiQuery({ name: "full", required: false, type: Boolean, description: "true: complete org configs with agent tensors; default: lean rows (no tensors)" })
+    byAgentCount(@Param("agentCount", ParseIntPipe) agentCount: number, @Query("full") full?: string): Promise<OrgConfigDTOGet[]> {
+        if (full === "true" || full === "1") return this.orgConfigService.findByAgentCount(agentCount) as Promise<OrgConfigDTOGet[]>;
+        return this.orgConfigService.findLean({ agentCount });
     }
 
     // endpoint that returns a performance summary grouped by agent count

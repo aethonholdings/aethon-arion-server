@@ -97,6 +97,30 @@ describe("Node protocol over HTTP (e2e)", () => {
         expect(injected.status).toBe(400);
     });
 
+    it("serves lean org configs by agent count and running (no tensors), matching the full ones", async () => {
+        const summary = (await request(app.getHttpServer()).get("/arion/org-config/summary")).body.payload;
+        const agentCount = summary.find((x: any) => x.orgConfigCount > 0).agentCount;
+        const lean = (await request(app.getHttpServer()).get(`/arion/org-config/agent-count/${agentCount}`)).body.payload;
+        const full = (await request(app.getHttpServer()).get(`/arion/org-config/agent-count/${agentCount}`).query({ full: "true" })).body.payload;
+        expect(lean.length).toBe(full.length);
+        expect(lean.length).toBeGreaterThan(0);
+        const byId = new Map(full.map((o: any) => [o.id, o]));
+        for (const o of lean) {
+            const f: any = byId.get(o.id);
+            expect(o.agentCount).toBe(agentCount);
+            expect(o.configuratorParams.hash).toBe(f.configuratorParams.hash);
+            expect(o.simConfigs.map((sc: any) => [sc.id, sc.state, sc.avgPerformance]).sort()).toEqual(
+                f.simConfigs.map((sc: any) => [sc.id, sc.state, sc.avgPerformance ?? null]).sort()
+            );
+            expect(Object.keys(o).sort()).toEqual(["agentCount", "configuratorParams", "id", "simConfigs"]);
+        }
+        expect(JSON.stringify(full).length).toBeGreaterThan(JSON.stringify(lean).length);
+        const running = (await request(app.getHttpServer()).get("/arion/org-config/running")).body.payload;
+        const runningFull = (await request(app.getHttpServer()).get("/arion/org-config/running").query({ full: "1" })).body.payload;
+        expect(running.map((o: any) => o.id).sort()).toEqual(runningFull.map((o: any) => o.id).sort());
+        expect(running.every((o: any) => o.simConfigs.some((sc: any) => sc.state === "running"))).toBe(true);
+    });
+
     it("rejects non-numeric ids and returns 404 for deleting a missing record", async () => {
         expect((await request(app.getHttpServer()).get("/arion/org-config/agent-count/abc")).status).toBe(400);
         expect((await request(app.getHttpServer()).delete("/arion/sim-config/999999")).status).toBe(404);
