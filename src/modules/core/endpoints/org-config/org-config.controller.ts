@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Post, Query, ParseIntPipe } from 
 import { OrgConfigService } from "./org-config.service";
 import { ApiBody, ApiOkResponse, ApiParam, ApiQuery, ApiTags } from "@nestjs/swagger";
 import { ConfiguratorParamsDTOCreate } from "../../../../common/dto/configurator-param.dto";
-import { OrgConfigDTOGet, OrgConfigSummaryDTO } from "../../../../common/dto/org-config.dto";
+import { OrgConfigDTOGet, OrgConfigMatrixPinDTO, OrgConfigSummaryDTO } from "../../../../common/dto/org-config.dto";
 
 @Controller("org-config")
 @ApiTags("OrgConfig")
@@ -68,6 +68,17 @@ export class OrgConfigController {
     })
     summary(): Promise<OrgConfigSummaryDTO[]> {
         return this.orgConfigService.getSummary();
+    }
+
+    // endpoint that returns the seed and settings to optimise the gains of one org config on its own matrices
+    @Get(":id/matrix-pin")
+    @ApiParam({ name: "id", type: Number, description: "The ID of the OrgConfig", example: 6223 })
+    @ApiOkResponse({
+        type: OrgConfigMatrixPinDTO,
+        description: "Seed of the org config's random matrices, its configurator parameters with the seed set, and its SimSet; or why its matrices cannot be fixed"
+    })
+    matrixPin(@Param("id", ParseIntPipe) id: number): Promise<OrgConfigMatrixPinDTO> {
+        return this.orgConfigService.matrixPin(id);
     }
 
     // endpoint that fetches a single OrgConfig by ID

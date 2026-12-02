@@ -219,3 +219,31 @@ export class OrgConfigDTOGet implements OrgConfigDTO {
     })
     configuratorName?: string;
 }
+
+/** A SimSet an org config was simulated in (the source for optimising gains on its matrices). */
+export class OrgConfigMatrixPinSourceDTO {
+    @ApiProperty() simSetId: number;
+    @ApiProperty() description: string;
+    @ApiProperty() optimiserName: string;
+    @ApiProperty({ description: "The source SimSet's optimiser parameters" }) optimiserParams: any;
+    @ApiProperty({ description: "The simulation parameters (id, days, randomStreamType); the new SimSet reuses them" })
+    simConfigParams: { id: number; days: number; randomStreamType: string };
+}
+
+/**
+ * What it takes to optimise the gains of one org config on its own matrices: the seed that regenerates its random
+ * draws (matrixSeed), its configurator parameters with that seed set, and the SimSet it came from. pinnable is false,
+ * with the reason, when its matrices cannot be regenerated exactly.
+ */
+export class OrgConfigMatrixPinDTO {
+    @ApiProperty() orgConfigId: number;
+    @ApiProperty() pinnable: boolean;
+    @ApiProperty({ nullable: true, description: "Why the matrices cannot be fixed, or null" }) reason: string | null;
+    @ApiProperty() agentCount: number;
+    @ApiProperty({ nullable: true }) replicate: number | null;
+    @ApiProperty({ nullable: true, description: "Seed of the org config's random draws, or null" }) matrixSeed: number | null;
+    @ApiProperty() modelName: string;
+    @ApiProperty() configuratorName: string;
+    @ApiProperty({ description: "The org config's configurator parameter data, with matrixSeed set when pinnable" }) configuratorParams: any;
+    @ApiProperty({ type: OrgConfigMatrixPinSourceDTO, nullable: true }) source: OrgConfigMatrixPinSourceDTO | null;
+}

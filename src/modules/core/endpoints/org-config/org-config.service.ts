@@ -1,8 +1,8 @@
 import { OrgConfig, SimConfig, SimConfigParams } from "aethon-arion-db";
 import { newBaseSeed, orgConfigSeed } from "../../../../common/utils/convergence";
 import { ConfiguratorParamData, ConfiguratorParamsDTO, OrgConfigDTO } from "aethon-arion-pipeline";
-import { OrgConfigSummaryDTO } from "src/common/dto/org-config.dto";
-import { Injectable, Logger } from "@nestjs/common";
+import { OrgConfigMatrixPinDTO, OrgConfigSummaryDTO } from "src/common/dto/org-config.dto";
+import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { DataSource, EntityManager, In } from "typeorm";
 import { ModelService } from "../../services/model/model.service";
 import { ServerEnvironment } from "src/common/types/server.types";
@@ -125,6 +125,92 @@ export class OrgConfigService {
                 });
         }
         return [...byId.values()];
+    }
+
+    /**
+     * The seed and settings to optimise the gains of one org config on its own matrices (see OrgConfigMatrixPinDTO).
+     * The seed is the configurator parameters' matrixSeed when set, else the org config's replicate seed under its
+     * simulation parameters' base seed. Pinnable only when regenerating the org config with that seed reproduces its
+     * stored matrices exactly (it would not if the configurator's draws changed since it was made).
+     */
+    async matrixPin(id: number): Promise<OrgConfigMatrixPinDTO> {
+        const q = (sql: string, params: any[]) => this.dataSource.query(sql, params);
+        const [org] = await q(
+            `SELECT oc.id, oc.agentCount, oc.replicate, oc.agentSet, cp.modelName, cp.configuratorName, cp.data
+             FROM org_config oc JOIN configurator_params cp ON cp.id = oc.configuratorParamsId WHERE oc.id = ?`,
+            [id]
+        );
+        if (!org) throw new NotFoundException(`OrgConfig ${id} not found`);
+        const parse = (v: any) => (typeof v === "string" ? JSON.parse(v) : v);
+        const data: any = parse(org.data);
+        const [sourceRow] = await q(
+            `SELECT s.id AS simSetId, s.description, s.optimiserName, s.optimiserParams,
+                    p.id AS paramsId, p.days, p.randomStreamType, p.seed
+             FROM sim_config sc
+             JOIN sim_config_params p ON p.id = sc.simConfigParamsId
+             JOIN optimiser_state_convergence_tests_convergence_test l ON l.convergenceTestId = sc.convergenceTestId
+             JOIN optimiser_state o ON o.id = l.optimiserStateId
+             JOIN sim_set s ON s.id = o.simSetId
+             WHERE sc.orgConfigId = ? ORDER BY s.id LIMIT 1`,
+            [id]
+        );
+        const replicate: number | null = org.replicate === null || org.replicate === undefined ? null : Number(org.replicate);
+        const pin: OrgConfigMatrixPinDTO = {
+            orgConfigId: Number(org.id),
+            pinnable: false,
+            reason: null,
+            agentCount: Number(org.agentCount),
+            replicate,
+            matrixSeed: null,
+            modelName: org.modelName,
+            configuratorName: org.configuratorName,
+            configuratorParams: data,
+            source: sourceRow
+                ? {
+                      simSetId: Number(sourceRow.simSetId),
+                      description: sourceRow.description,
+                      optimiserName: sourceRow.optimiserName,
+                      optimiserParams: parse(sourceRow.optimiserParams),
+                      simConfigParams: { id: Number(sourceRow.paramsId), days: Number(sourceRow.days), randomStreamType: sourceRow.randomStreamType }
+                  }
+                : null
+        };
+        const refuse = (reason: string) => ({ ...pin, reason });
+        if (org.modelName !== "C1") return refuse(`Only C1 org configs can have their matrices fixed (this is ${org.modelName})`);
+        if (!sourceRow) return refuse("The org config is not part of a SimSet");
+        let seed: number | null = null;
+        if (data?.matrixSeed !== undefined && data?.matrixSeed !== null) seed = Number(data.matrixSeed);
+        else if (replicate !== null && sourceRow.seed !== null && sourceRow.seed !== undefined) seed = orgConfigSeed(Number(sourceRow.seed), replicate);
+        if (seed === null) return refuse("The org config was created before per-replicate seeding: its random matrices cannot be regenerated");
+        const configuratorParams = { ...data, matrixSeed: seed };
+        let regenerated: any;
+        try {
+            const model = this.modelService.getModel(org.modelName);
+            regenerated = model.getConfigurator(org.configuratorName).generate(
+                { modelName: org.modelName, configuratorName: org.configuratorName, multipleOrgConfigs: false, data: configuratorParams } as any,
+                seed
+            ).agentSet;
+        } catch (error) {
+            return refuse(`The org config could not be regenerated: ${(error as Error)?.message ?? error}`);
+        }
+        if (!OrgConfigService.sameTensors(regenerated, parse(org.agentSet))) {
+            return refuse("Regenerating the org config from its seed does not reproduce its matrices (the model's random draws have changed since it was made)");
+        }
+        return { ...pin, pinnable: true, matrixSeed: seed, configuratorParams };
+    }
+
+    /** True when two agent sets hold the same tensors (to 1e-12 relative). */
+    static sameTensors(a: any, b: any): boolean {
+        const keys = ["priorityTensor", "influenceTensor", "judgmentTensor", "incentiveTensor"];
+        for (const key of keys) {
+            const x: number[] = (a?.[key] ?? []).flat(Infinity);
+            const y: number[] = (b?.[key] ?? []).flat(Infinity);
+            if (x.length !== y.length) return false;
+            for (let i = 0; i < x.length; i++) {
+                if (Math.abs(x[i] - y[i]) > 1e-12 * Math.max(1, Math.abs(x[i]), Math.abs(y[i]))) return false;
+            }
+        }
+        return true;
     }
 
     findRunning(): Promise<OrgConfigDTO[]> {
