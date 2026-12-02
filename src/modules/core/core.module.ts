@@ -4,6 +4,8 @@ import { ResultController } from "./endpoints/result/result.controller";
 import { SimConfigService } from "./endpoints/sim-config/sim-config.service";
 import { ResultService } from "./endpoints/result/result.service";
 import { OrgConfigController } from "./endpoints/org-config/org-config.controller";
+import { DesignPointController } from "./endpoints/design-point/design-point.controller";
+import { DesignPointService } from "./endpoints/design-point/design-point.service";
 import { OrgConfigService } from "./endpoints/org-config/org-config.service";
 import { SimSetController } from "./endpoints/sim-set/sim-set.controller";
 import { SimSetService } from "./endpoints/sim-set/sim-set.service";
@@ -33,6 +35,7 @@ import { SimSetSummaryService } from "./endpoints/sim-set/sim-set-summary.servic
         SimConfigController,
         ResultController,
         OrgConfigController,
+        DesignPointController,
         SimSetController,
         StateSpaceController,
         SeedsController,
@@ -42,7 +45,7 @@ import { SimSetSummaryService } from "./endpoints/sim-set/sim-set-summary.servic
         FleetController,
         NodeController
     ],
-    providers: [SimConfigService, ResultService, OrgConfigService, SimSetService, StateSpaceService, SeedsService,
+    providers: [DesignPointService, SimConfigService, ResultService, OrgConfigService, SimSetService, StateSpaceService, SeedsService,
         ModelService,
         OptimiserStateService,
         ConvergenceTestService,

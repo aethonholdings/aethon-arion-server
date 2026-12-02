@@ -41,6 +41,7 @@ async function bootstrap() {
         .addTag("SimSet")
         .addTag("SimConfig")
         .addTag("OrgConfig")
+        .addTag("DesignPoint")
         .addTag("Result")
         .addTag("StateSpace")
         .addTag("OptimiserState")
