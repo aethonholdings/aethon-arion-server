@@ -47,7 +47,7 @@ export class SimConfigService {
      *   post idempotent.
      */
     async next(nodeId: string): Promise<SimConfigDTO> {
-        this._logger.log(`Next simconfig requested by node ${nodeId}`);
+        this._logger.debug(`Next simconfig requested by node ${nodeId}`); // once per request: debug only
         const inactive: string[] = [States.COMPLETED, States.FAILED];
 
         const dispatched = await withTransactionRetry(this.dataSource, async (tEntityManager: EntityManager) => {

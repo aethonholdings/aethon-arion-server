@@ -179,6 +179,9 @@ describe("Node protocol over HTTP (e2e)", () => {
         expect(outlook.bestResultsPerMinute).toBeGreaterThanOrEqual(outlook.resultsPerMinute);
         expect(outlook.bestInstances).toBeGreaterThanOrEqual(1);
         expect(new Date(progress.activity.lastResultAt).getTime()).toBeGreaterThan(Date.now() - 10 * 60000);
+        // the server's disk, for the Monitor's warning
+        expect(progress.disk.totalBytes).toBeGreaterThan(progress.disk.freeBytes);
+        expect(progress.disk.warnBelowBytes).toBe(2 * 1024 ** 3);
 
         // step progress: the running SimSet's current step, estimated from its design points
         const sp = simSet.stepProgress;

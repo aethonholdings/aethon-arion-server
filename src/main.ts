@@ -1,4 +1,5 @@
 import { NestFactory } from "@nestjs/core";
+import { productionLogLevels } from "./common/utils/log-levels";
 import { NestExpressApplication } from "@nestjs/platform-express";
 import { RootModule } from "./modules/root/root.module";
 import environment from "../env/environment";
@@ -18,6 +19,8 @@ async function bootstrap() {
     // create the root module, disabling the built-in body parser so that the custom
     // body parser with a higher limit is used instead
     options.bodyParser = false;
+    // production logs warnings, errors and events, not a line per request (those filled the main instance's disk)
+    options.logger = productionLogLevels(env.root.dev);
     const app = await NestFactory.create<NestExpressApplication>(RootModule, options);
 
     // behind a local reverse proxy (nginx), take the client address from X-Forwarded-For, so that the login rate

@@ -2,7 +2,8 @@ import { Injectable } from "@nestjs/common";
 import { DataSource } from "typeorm";
 import { States } from "aethon-arion-pipeline";
 import { NotFoundException } from "@nestjs/common";
-import { ProgressDTO, ProgressNodeDTO, ProgressOutlookDTO, ProgressProcessDTO, ProgressSimSetDTO, StepProgressDTO } from "./progress.dto";
+import * as fs from "fs";
+import { ProgressDiskDTO, ProgressDTO, ProgressNodeDTO, ProgressOutlookDTO, ProgressProcessDTO, ProgressSimSetDTO, StepProgressDTO } from "./progress.dto";
 import environment from "../../../../../env/environment";
 
 /** Seconds without a heartbeat after which a process counts as silent. */
@@ -60,6 +61,20 @@ export function estimateDesignPoints(
             worst: converged ? 0 : Math.max(0, limits.maxOrgConfigs * limits.maxSimRuns - runs)
         };
     });
+}
+
+/** Free disk below which the Monitor warns (a full disk stops the database, and with it every node). */
+export const DISK_WARN_BELOW_BYTES = 2 * 1024 ** 3;
+
+/** The file system holding the given path: free and total bytes, or null when it cannot be read. */
+export function diskOf(path: string = "/", statfs: (p: string) => { bavail: number | bigint; blocks: number | bigint; bsize: number | bigint } = fs.statfsSync as any): ProgressDiskDTO | null {
+    try {
+        const s = statfs(path);
+        const size = Number(s.bsize);
+        return { freeBytes: Number(s.bavail) * size, totalBytes: Number(s.blocks) * size, warnBelowBytes: DISK_WARN_BELOW_BYTES };
+    } catch {
+        return null;
+    }
 }
 
 /** How long a progress snapshot is reused (the Monitor polls every 10 s; the SimSet list too). */
@@ -270,7 +285,8 @@ export class ProgressService {
                     stepProgress: stepProgress.get(num(s.id)) ?? null
                 })
             ),
-            outlook
+            outlook,
+            disk: diskOf("/")
         };
     }
 

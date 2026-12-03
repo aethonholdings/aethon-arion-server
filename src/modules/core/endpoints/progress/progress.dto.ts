@@ -113,6 +113,13 @@ export class ProgressOutlookDTO {
     @ApiPropertyOptional({ description: "Instances that produced the best rate, or null" }) bestInstances: number | null;
 }
 
+/** The main instance's disk (the database, logs and backups share it). */
+export class ProgressDiskDTO {
+    @ApiProperty({ description: "Free bytes on the server's file system" }) freeBytes: number;
+    @ApiProperty({ description: "Size of the server's file system in bytes" }) totalBytes: number;
+    @ApiProperty({ description: "Free space below which the Monitor warns" }) warnBelowBytes: number;
+}
+
 export class ProgressDTO {
     @ApiProperty() generatedAt: string;
     @ApiProperty({ type: ProgressActivityDTO }) activity: ProgressActivityDTO;
@@ -123,4 +130,5 @@ export class ProgressDTO {
     @ApiProperty({ type: ProgressSimSetDTO, isArray: true, description: "Running SimSets, and those finished in the last 24 hours" })
     simSets: ProgressSimSetDTO[];
     @ApiProperty({ type: ProgressOutlookDTO }) outlook: ProgressOutlookDTO;
+    @ApiPropertyOptional({ type: ProgressDiskDTO, nullable: true, description: "The server's disk, or null when unknown" }) disk: ProgressDiskDTO | null;
 }

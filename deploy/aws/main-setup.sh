@@ -60,7 +60,24 @@ NODE_VERSION="$(git -C "$ROOT/aethon-arion-node" rev-parse --short HEAD)"
 # ---------------------------------------------------------------- database
 DB_PASSWORD="$(param /arion/db-password)"
 if [ -z "$DB_PASSWORD" ]; then DB_PASSWORD="$(openssl rand -base64 24 | tr -d '/+=')"; put_secret /arion/db-password "$DB_PASSWORD"; fi
+# disk: the 20 GB volume holds the database, the logs and the builds. On 2 December it filled (MySQL binary logs 6 GB,
+# syslog 2.5 GB), the database stopped and with it every node. Binary logs (MySQL 8's default, kept 30 days) record
+# every change for replication or point-in-time recovery, neither used here (backups are nightly dumps): off.
+# journald keeps the logs, capped, without a second copy in /var/log/syslog.
+MYSQL_CNF=/etc/mysql/mysql.conf.d/arion.cnf
+MYSQL_WANT=$'[mysqld]\nskip-log-bin'
+MYSQL_CHANGED=0
+if [ "$(cat "$MYSQL_CNF" 2>/dev/null)" != "$MYSQL_WANT" ]; then printf '%s\n' "$MYSQL_WANT" > "$MYSQL_CNF"; MYSQL_CHANGED=1; fi
+mkdir -p /etc/systemd/journald.conf.d
+JOURNAL_WANT=$'[Journal]\nSystemMaxUse=500M\nForwardToSyslog=no'
+if [ "$(cat /etc/systemd/journald.conf.d/arion.conf 2>/dev/null)" != "$JOURNAL_WANT" ]; then
+    printf '%s\n' "$JOURNAL_WANT" > /etc/systemd/journald.conf.d/arion.conf
+    systemctl restart systemd-journald
+fi
 systemctl enable --now mysql
+if [ "$MYSQL_CHANGED" = 1 ]; then systemctl restart mysql; fi
+# binary logs left from before skip-log-bin
+if [ "$(mysql -uroot -N -e 'SELECT @@log_bin')" = "0" ]; then rm -f /var/lib/mysql/binlog.[0-9]* /var/lib/mysql/binlog.index; fi
 mysql -uroot <<SQL
 CREATE DATABASE IF NOT EXISTS arion;
 CREATE USER IF NOT EXISTS 'arion'@'localhost' IDENTIFIED BY '${DB_PASSWORD}';
@@ -155,6 +172,8 @@ UNIT
 systemctl daemon-reload
 systemctl enable arion-server
 systemctl restart arion-server
+# the npm cache (about 1 GB after the builds) is not needed once they are done
+npm cache clean --force >/dev/null 2>&1 || true
 
 cat > /etc/nginx/sites-available/arion <<'NGINX'
 server {

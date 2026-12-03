@@ -80,3 +80,20 @@ describe("ProgressService snapshot sharing and best rate", () => {
         expect(service.bestRate({ results: 2460, instances: 4 }, t0 + 25 * 3600000)).toEqual({ results: 2460, instances: 4 });
     });
 });
+
+describe("Server disk and log levels", () => {
+    it("reads free and total bytes of the file system, and null when it cannot", () => {
+        const { diskOf, DISK_WARN_BELOW_BYTES } = require("../../endpoints/progress/progress.service");
+        expect(diskOf("/", () => ({ bavail: 1000, blocks: 5000, bsize: 4096 }))).toEqual({ freeBytes: 4096000, totalBytes: 20480000, warnBelowBytes: DISK_WARN_BELOW_BYTES });
+        expect(diskOf("/", () => ({ bavail: BigInt(3), blocks: BigInt(4), bsize: BigInt(2) })).freeBytes).toBe(6);
+        expect(diskOf("/", () => { throw new Error("no"); })).toBeNull();
+        expect(DISK_WARN_BELOW_BYTES).toBe(2 * 1024 ** 3);
+        expect(diskOf("/").totalBytes).toBeGreaterThan(0); // the real file system
+    });
+
+    it("logs no verbose or debug lines in production", () => {
+        const { productionLogLevels } = require("../../../../common/utils/log-levels");
+        expect(productionLogLevels(true)).toBeUndefined();
+        expect(productionLogLevels(false)).toEqual(["log", "warn", "error", "fatal"]);
+    });
+});
